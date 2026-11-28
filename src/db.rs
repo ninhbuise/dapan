@@ -37,5 +37,17 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS health_alerts (
+            guild_id   INTEGER PRIMARY KEY,
+            channel_id INTEGER NOT NULL,
+            threshold  INTEGER NOT NULL DEFAULT 95,
+            ping_role  INTEGER,
+            ping_user  INTEGER
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
     Ok(pool)
 }

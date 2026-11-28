@@ -38,6 +38,11 @@ pub fn spawn_all(http: Arc<Http>, data: &Data) {
         songbird: data.songbird.clone(),
         last_activity: data.last_activity.clone(),
     };
+    tokio::spawn(crate::health::monitor::run(
+        s.http.clone(),
+        s.db.clone(),
+        data.cfg.health_services.clone(),
+    ));
     tokio::spawn(ical_refresher(s.clone()));
     tokio::spawn(clock(s.clone()));
     tokio::spawn(idle_disconnect(s));

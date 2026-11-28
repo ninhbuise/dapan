@@ -40,6 +40,9 @@ pub struct Config {
     /// Autoplay related songs when the queue runs out, until /autoplay changes it.
     pub autoplay: bool,
 
+    /// User services whose stop should raise a health alert (HEALTH_SERVICES, comma separated).
+    pub health_services: Vec<String>,
+
     pub database_path: String,
 }
 
@@ -94,6 +97,14 @@ impl Config {
             tts_local_url: opt("TTS_LOCAL_URL"),
             tts_local_voice: opt("TTS_LOCAL_VOICE"),
             autoplay: opt_parse("AUTOPLAY")?.unwrap_or(true),
+            health_services: opt("HEALTH_SERVICES")
+                .map(|v| {
+                    v.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
             database_path: opt("DATABASE_PATH").unwrap_or_else(|| "data/dapan.db".into()),
         })
     }

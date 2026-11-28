@@ -4,6 +4,7 @@
 mod calendar;
 mod config;
 mod db;
+mod health;
 mod music;
 mod notify;
 mod scheduler;
@@ -126,6 +127,7 @@ async fn main() -> anyhow::Result<()> {
     commands.extend(tts::commands());
     commands.extend(weather::commands());
     commands.extend(calendar::commands());
+    commands.extend(health::commands());
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
