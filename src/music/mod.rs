@@ -1,6 +1,7 @@
 pub mod auto;
 pub mod resolve;
 pub mod spotify;
+pub mod ytdl;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -227,11 +228,13 @@ async fn play(
         e
     };
     let msg = if autoplay.is_some() || auto_on {
-        msg.footer(poise::serenity_prelude::CreateEmbedFooter::new(if auto_on {
-            "🤖 Tự phát: bật · hết hàng chờ sẽ tự chọn bài liên quan"
-        } else {
-            "🤖 Tự phát: tắt"
-        }))
+        msg.footer(poise::serenity_prelude::CreateEmbedFooter::new(
+            if auto_on {
+                "🤖 Tự phát: bật · hết hàng chờ sẽ tự chọn bài liên quan"
+            } else {
+                "🤖 Tự phát: tắt"
+            },
+        ))
     } else {
         msg
     };
@@ -382,11 +385,13 @@ async fn remove(
 ) -> Result<(), Error> {
     let position = position as usize;
     let (guild, call) = existing_call(ctx)?;
-    let removed = call
-        .lock()
-        .await
-        .queue()
-        .modify_queue(|q| if position < q.len() { q.remove(position) } else { None });
+    let removed = call.lock().await.queue().modify_queue(|q| {
+        if position < q.len() {
+            q.remove(position)
+        } else {
+            None
+        }
+    });
     let Some(t) = removed else {
         bail!("Không có bài số {position} trong hàng chờ");
     };

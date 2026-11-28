@@ -115,7 +115,8 @@ impl Player {
             });
         }
         let info = Arc::new(info);
-        let track = Track::new_with_data(source.into(), info.clone()).volume(self.volume(guild));
+        let track = Track::new_with_data(super::ytdl::Ytdl(source).into(), info.clone())
+            .volume(self.volume(guild));
         let handle = call.enqueue(track).await;
         let _ = handle.add_event(
             Event::Track(TrackEvent::End),
@@ -148,7 +149,9 @@ impl Player {
             return;
         }
         if mode == LoopMode::Queue {
-            let Some(call) = self.songbird.get(guild) else { return };
+            let Some(call) = self.songbird.get(guild) else {
+                return;
+            };
             let again = TrackInfo {
                 id: next_id(),
                 ..(*info).clone()
@@ -335,7 +338,11 @@ async fn mix(seed: &str) -> Result<Vec<Candidate>> {
                 .next()
                 .and_then(|d| d.trim().parse::<f64>().ok())
                 .map(Duration::from_secs_f64);
-            Some(Candidate { id, title, duration })
+            Some(Candidate {
+                id,
+                title,
+                duration,
+            })
         })
         .filter(|c| c.id.len() == 11 && c.duration.is_none_or(|d| d <= MAX_AUTO_LEN))
         .collect())
@@ -374,10 +381,16 @@ mod tests {
     fn video_ids() {
         let id = Some("dQw4w9WgXcQ".to_string());
         assert_eq!(video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), id);
-        assert_eq!(video_id("https://youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=3"), id);
+        assert_eq!(
+            video_id("https://youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=3"),
+            id
+        );
         assert_eq!(video_id("https://youtu.be/dQw4w9WgXcQ?si=x"), id);
         assert_eq!(video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ"), id);
-        assert_eq!(video_id("https://music.youtube.com/watch?v=dQw4w9WgXcQ"), id);
+        assert_eq!(
+            video_id("https://music.youtube.com/watch?v=dQw4w9WgXcQ"),
+            id
+        );
         assert_eq!(video_id("https://example.com/watch?v=dQw4w9WgXcQ"), None);
         assert_eq!(video_id("https://www.youtube.com/playlist?list=PL1"), None);
     }
