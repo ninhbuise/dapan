@@ -1,4 +1,4 @@
-//! Server health: `/health status` shows the machine's state, `/health setup` picks a
+//! Server health (bot owner only — the bot is in friends' servers too): `/health status` shows the machine's state, `/health setup` picks a
 //! channel that gets a ping when CPU / RAM / disk / temperature / services go wrong.
 
 pub mod monitor;
@@ -22,6 +22,7 @@ pub fn commands() -> Vec<poise::Command<Data, Error>> {
 #[poise::command(
     slash_command,
     guild_only,
+    owners_only,
     subcommands("status", "setup", "off", "test"),
     subcommand_required
 )]
@@ -30,7 +31,7 @@ async fn health(_ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Xem CPU, RAM, ổ đĩa, nhiệt độ, dịch vụ của server ngay bây giờ
-#[poise::command(slash_command, guild_only)]
+#[poise::command(slash_command, guild_only, owners_only)]
 async fn status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     let data = ctx.data();
@@ -133,7 +134,7 @@ async fn status(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Bật cảnh báo: báo vào kênh khi server quá tải (mặc định 95%), quá nóng hoặc dịch vụ lỗi
-#[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
+#[poise::command(slash_command, guild_only, owners_only)]
 async fn setup(
     ctx: Context<'_>,
     #[description = "Kênh nhận cảnh báo (mặc định: kênh này)"]
@@ -223,7 +224,7 @@ async fn setup(
 }
 
 /// Tắt cảnh báo sức khoẻ server
-#[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
+#[poise::command(slash_command, guild_only, owners_only)]
 async fn off(ctx: Context<'_>) -> Result<(), Error> {
     let guild = ctx.guild_id().context("guild only")?;
     let done = sqlx::query("DELETE FROM health_alerts WHERE guild_id = ?")
@@ -242,7 +243,7 @@ async fn off(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Gửi thử một cảnh báo để xem có ping được không
-#[poise::command(slash_command, guild_only, required_permissions = "MANAGE_GUILD")]
+#[poise::command(slash_command, guild_only, owners_only)]
 async fn test(ctx: Context<'_>) -> Result<(), Error> {
     let Some(cfg) = guild_config(ctx).await? else {
         anyhow::bail!("chưa bật cảnh báo, dùng `/health setup` trước nha");

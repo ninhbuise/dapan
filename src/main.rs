@@ -132,6 +132,12 @@ async fn main() -> anyhow::Result<()> {
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
             commands,
+            // The app owner is added automatically; OWNER_USER_ID counts as owner too.
+            owners: cfg
+                .owner_user_id
+                .map(serenity::UserId::new)
+                .into_iter()
+                .collect(),
             event_handler: |fw, event| Box::pin(event_handler(fw, event)),
             on_error: |err| Box::pin(on_error(err)),
             pre_command: |ctx| {
