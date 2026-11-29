@@ -199,13 +199,55 @@ pub fn next_fire(base: i64, every: i64, now: i64, tz: Tz, window: Option<Window>
 }
 
 /// Spoken line: "Đến giờ uống nước rồi nè!"
+/// Ways to say a reminder; `{}` is the task ("uống nước").
+const PHRASES: &[&str] = &[
+    "Tới giờ {} rồi nè!",
+    "Đến giờ {} rồi nè!",
+    "Ơi ơi, tới giờ {} rồi đó!",
+    "Đừng quên {} nha!",
+    "Nhắc nhẹ nè, {} thôi nào!",
+    "Nghỉ tay chút, {} đi nè!",
+    "Ê, {} đi bạn ơi!",
+    "Tới giờ {} rồi, làm liền nha!",
+];
+
+/// Index of the phrase used last time, so two reminders in a row sound different.
+static LAST_PHRASE: std::sync::Mutex<usize> = std::sync::Mutex::new(usize::MAX);
+
+/// Spoken line in a random wording: "Tới giờ uống nước rồi nè!", "Đừng quên uống nước nha!"…
 fn spoken(text: &str) -> String {
-    let lower = text.to_lowercase();
-    if lower.starts_with("đến giờ") || lower.starts_with("tới giờ") {
-        format!("{text} nè!")
-    } else {
-        format!("Đến giờ {text} rồi nè!")
+    let mut last = LAST_PHRASE.lock().unwrap();
+    let mut i = random_below(PHRASES.len() - 1);
+    if i >= *last {
+        i += 1; // skip last time's phrase
     }
+    *last = i;
+    spoken_with(text, i)
+}
+
+fn spoken_with(text: &str, phrase: usize) -> String {
+    // "nhắc uống nước" → "uống nước"
+    let (task, _) = parse_phrase(text);
+    let task = if task.is_empty() { text.trim() } else { &task };
+    let lower = task.to_lowercase();
+    if lower.starts_with("đến giờ") || lower.starts_with("tới giờ") {
+        return format!("{task} rồi nè!");
+    }
+    let mut chars = task.chars();
+    let task: String = match chars.next() {
+        // Mid-sentence, so lower-case the first letter ("Uống nước" → "uống nước").
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    };
+    PHRASES[phrase % PHRASES.len()].replace("{}", &task)
+}
+
+fn random_below(n: usize) -> usize {
+    use std::hash::{BuildHasher, RandomState};
+    if n == 0 {
+        return 0;
+    }
+    (RandomState::new().hash_one(std::time::SystemTime::now()) as usize) % n
 }
 
 fn can_speak(cfg: &Config, user: u64) -> bool {
@@ -439,10 +481,12 @@ async fn resume(
 #[poise::command(slash_command, owners_only)]
 async fn test(
     ctx: Context<'_>,
-    #[description = "Câu muốn nghe (mặc định: câu nhắc uống nước)"] cau: Option<String>,
+    #[description = "Việc cần nhắc để nghe thử, vd: uống nước (mặc định: uống nước)"] cau: Option<
+        String,
+    >,
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    let text = cau.unwrap_or_else(|| spoken("uống nước"));
+    let text = spoken(cau.as_deref().unwrap_or("uống nước"));
     let data = ctx.data();
     let voice = crate::speaker::announce(&data.cfg, &data.http, &text).await?;
     ctx.send(
@@ -612,7 +656,20 @@ mod tests {
 
     #[test]
     fn spoken_line() {
-        assert_eq!(spoken("uống nước"), "Đến giờ uống nước rồi nè!");
-        assert_eq!(spoken("Đến giờ ngủ"), "Đến giờ ngủ nè!");
+        assert_eq!(spoken_with("uống nước", 0), "Tới giờ uống nước rồi nè!");
+        assert_eq!(spoken_with("nhắc uống nước", 3), "Đừng quên uống nước nha!");
+        assert_eq!(
+            spoken_with("Đứng dậy vận động", 5),
+            "Nghỉ tay chút, đứng dậy vận động đi nè!"
+        );
+        assert_eq!(spoken_with("Đến giờ ngủ", 2), "Đến giờ ngủ rồi nè!");
+        // Never the same wording twice in a row.
+        let mut prev = spoken("uống nước");
+        for _ in 0..20 {
+            let next = spoken("uống nước");
+            assert_ne!(prev, next);
+            assert!(next.contains("uống nước"));
+            prev = next;
+        }
     }
 }

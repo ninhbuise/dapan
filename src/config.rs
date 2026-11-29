@@ -150,7 +150,7 @@ impl Config {
                 Some(c) => Some(c.to_string()),
                 None => Some("Master".into()),
             },
-            speaker_mixer_level: opt("SPEAKER_MIXER_LEVEL").unwrap_or_else(|| "80%".into()),
+            speaker_mixer_level: opt("SPEAKER_MIXER_LEVEL").unwrap_or_else(|| "100%".into()),
             routine_hours: crate::routines::Window::parse(
                 &opt("ROUTINE_HOURS").unwrap_or_else(|| "07:00-23:00".into()),
             )

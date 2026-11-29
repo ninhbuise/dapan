@@ -70,43 +70,27 @@ async fn pick_voice(cfg: &Config, http: &reqwest::Client) -> Option<String> {
     Some(v)
 }
 
-/// After a reboot the sound card comes up muted at 0% (nothing restores it). If the mixer
-/// control is off or at zero, turn it on at `SPEAKER_MIXER_LEVEL`. Needs `amixer` (alsa-utils).
+/// Sets the mixer control to `SPEAKER_MIXER_LEVEL` and unmutes it before every announcement,
+/// so reminders are always loud (the card also comes up muted at 0% after a reboot).
+/// Needs `amixer` (alsa-utils).
 async fn ensure_mixer(cfg: &Config) {
     let Some(control) = cfg.speaker_mixer.as_deref() else {
         return;
     };
-    let out = match tokio::process::Command::new("amixer")
-        .args(["sget", control])
+    match tokio::process::Command::new("amixer")
+        .args(["-q", "sset", control, &cfg.speaker_mixer_level, "unmute"])
         .output()
         .await
     {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Ok(o) => {
-            tracing::warn!(
-                "amixer sget {control}: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-            return;
-        }
-        Err(e) => {
-            tracing::warn!(
-                "amixer not found, can't check the speaker volume (apt install alsa-utils): {e}"
-            );
-            return;
-        }
-    };
-    if !(out.contains("[off]") || out.contains("[0%]")) {
-        return;
+        Ok(o) if o.status.success() => {}
+        Ok(o) => tracing::warn!(
+            "amixer sset {control}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+        Err(e) => tracing::warn!(
+            "amixer not found, can't set the speaker volume (apt install alsa-utils): {e}"
+        ),
     }
-    tracing::info!(
-        "speaker {control} was muted, setting it to {}",
-        cfg.speaker_mixer_level
-    );
-    let _ = tokio::process::Command::new("amixer")
-        .args(["-q", "sset", control, &cfg.speaker_mixer_level, "unmute"])
-        .status()
-        .await;
 }
 
 /// Two soft rising notes.
