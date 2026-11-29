@@ -1,6 +1,7 @@
 pub mod edge;
 pub mod local;
 pub mod split;
+pub mod voices;
 
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -27,7 +28,16 @@ const DUCK: f32 = 0.3;
 const PREFETCH: usize = 2;
 
 pub fn commands() -> Vec<poise::Command<Data, Error>> {
-    vec![say(), ttschannel()]
+    vec![say(), ttschannel(), voices::voice()]
+}
+
+/// A random number in `0..n` (0 when `n` is 0). Good enough for picking voices and phrases.
+pub(crate) fn random_below(n: usize) -> usize {
+    use std::hash::{BuildHasher, RandomState};
+    if n == 0 {
+        return 0;
+    }
+    (RandomState::new().hash_one(std::time::SystemTime::now()) as usize) % n
 }
 
 /// Fires a oneshot when a TTS track ends (or errors).
@@ -97,15 +107,7 @@ async fn pitch_shift(
 
 /// Synthesises one chunk with the local server (if configured) or Edge, then applies
 /// pitch/speed. Returns the audio and a short timing summary for /tasks.
-pub(crate) async fn synthesize(
-    cfg: &Config,
-    http: &reqwest::Client,
-    text: &str,
-) -> Result<(Vec<u8>, String)> {
-    synthesize_with(cfg, http, text, None).await
-}
-
-/// Like [`synthesize`], with a local voice other than `TTS_LOCAL_VOICE` (`None` = that one).
+/// `voice` overrides `TTS_LOCAL_VOICE` for the local server (`None` = that one).
 pub(crate) async fn synthesize_with(
     cfg: &Config,
     http: &reqwest::Client,
@@ -180,6 +182,7 @@ pub async fn speak(
     channel: Option<ChannelId>,
     text: &str,
     key: u64,
+    voice: Option<&str>,
 ) -> Result<()> {
     let text: String = text.chars().take(MAX_CHARS).collect();
     let chunks = split::split(&text);
@@ -196,7 +199,7 @@ pub async fn speak(
     let (tx, mut rx) = mpsc::channel::<Result<Vec<u8>>>(PREFETCH);
     let producer = async {
         for (i, chunk) in chunks.iter().enumerate() {
-            let r = synthesize(&data.cfg, &data.http, chunk).await;
+            let r = synthesize_with(&data.cfg, &data.http, chunk, voice).await;
             let failed = r.is_err();
             if let Ok((_, note)) = &r {
                 let label = if total > 1 {
@@ -270,13 +273,14 @@ pub async fn speak(
     result
 }
 
-/// Dapan đọc câu bạn nhập trong kênh voice
-#[poise::command(slash_command, prefix_command, guild_only)]
+/// Dapan đọc câu bạn nhập trong kênh voice (chọn giọng được)
+#[poise::command(slash_command, guild_only)]
 async fn say(
     ctx: Context<'_>,
-    #[description = "Nội dung (tiếng Việt)"]
-    #[rest]
-    text: String,
+    #[description = "Nội dung (tiếng Việt)"] text: String,
+    #[description = "Giọng đọc lần này (bỏ trống = giọng bạn chọn bằng /voice)"]
+    #[autocomplete = "voices::autocomplete"]
+    giong: Option<String>,
 ) -> Result<(), Error> {
     let guild = ctx.guild_id().context("guild only")?;
     let data = ctx.data();
@@ -285,9 +289,17 @@ async fn say(
         bail!("Bạn vào một kênh voice trước rồi gọi Dapan nha 🥺");
     }
     // Reply right away: Discord gives up on a command after 3 seconds without an answer.
+    let voice = voices::resolve(data, ctx.author().id.get(), giong.as_deref()).await?;
     let shown: String = text.chars().take(1900).collect();
-    ctx.say(format!("🗣️ {shown}")).await?;
-    speak(data, guild, channel, &text, ctx.id()).await?;
+    let tag = voice
+        .as_deref()
+        .map(|v| format!(" *({v})*"))
+        .unwrap_or_default();
+    ctx.say(format!("🗣️{tag} {shown}")).await?;
+    if let Some(v) = &voice {
+        data.tracker.note(ctx.id(), format!("giọng {v}"));
+    }
+    speak(data, guild, channel, &text, ctx.id(), voice.as_deref()).await?;
     Ok(())
 }
 
@@ -367,7 +379,11 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) {
         "tự đọc tin nhắn",
         format!("{} @ {server}", msg.author.name),
     );
-    let result = speak(data, guild, Some(author_vc), &text, key).await;
+    // Each person's messages are read in the voice they picked with /voice.
+    let voice = voices::resolve(data, msg.author.id.get(), None)
+        .await
+        .unwrap_or(None);
+    let result = speak(data, guild, Some(author_vc), &text, key, voice.as_deref()).await;
     if let Err(e) = &result {
         tracing::warn!("auto-tts failed: {e:#}");
         data.tracker.note(key, format!("lỗi: {e}"));
@@ -414,7 +430,7 @@ mod live {
         let t = std::time::Instant::now();
         let mut total_bytes = 0;
         for (i, c) in chunks.iter().enumerate() {
-            let (audio, note) = super::synthesize(&cfg, &http, c).await.unwrap();
+            let (audio, note) = super::synthesize_with(&cfg, &http, c, None).await.unwrap();
             assert!(note.starts_with("local"), "fell back: {note}");
             total_bytes += audio.len();
             println!(

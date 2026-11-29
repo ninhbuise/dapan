@@ -217,7 +217,7 @@ static LAST_PHRASE: std::sync::Mutex<usize> = std::sync::Mutex::new(usize::MAX);
 /// Spoken line in a random wording: "Tới giờ uống nước rồi nè!", "Đừng quên uống nước nha!"…
 fn spoken(text: &str) -> String {
     let mut last = LAST_PHRASE.lock().unwrap();
-    let mut i = random_below(PHRASES.len() - 1);
+    let mut i = crate::tts::random_below(PHRASES.len() - 1);
     if i >= *last {
         i += 1; // skip last time's phrase
     }
@@ -240,14 +240,6 @@ fn spoken_with(text: &str, phrase: usize) -> String {
         None => String::new(),
     };
     PHRASES[phrase % PHRASES.len()].replace("{}", &task)
-}
-
-fn random_below(n: usize) -> usize {
-    use std::hash::{BuildHasher, RandomState};
-    if n == 0 {
-        return 0;
-    }
-    (RandomState::new().hash_one(std::time::SystemTime::now()) as usize) % n
 }
 
 fn can_speak(cfg: &Config, user: u64) -> bool {

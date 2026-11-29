@@ -88,6 +88,16 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    // Voice each user picked with /voice (a voice name, or "random").
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS user_voices (
+            user_id INTEGER PRIMARY KEY,
+            voice   TEXT    NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS kv (
             key   TEXT PRIMARY KEY,

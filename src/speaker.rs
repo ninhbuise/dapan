@@ -1,7 +1,6 @@
 //! Speaks text out loud on the machine Dapan runs on (the laptop's own speakers),
 //! with the same voice as in Discord. Audio goes to ALSA through FFmpeg.
 
-use std::hash::{BuildHasher, RandomState};
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex as StdMutex};
 
@@ -64,7 +63,7 @@ async fn pick_voice(cfg: &Config, http: &reqwest::Client) -> Option<String> {
     if choices.is_empty() {
         return None;
     }
-    let i = (RandomState::new().hash_one(std::time::SystemTime::now()) as usize) % choices.len();
+    let i = crate::tts::random_below(choices.len());
     let v = choices[i].clone();
     *last = Some(v.clone());
     Some(v)

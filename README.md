@@ -208,7 +208,8 @@ systemctl --user status dapan dapan-tts actions-runner
 | `/autoplay [on/off]` | When one song is left, Dapan queues a related one from YouTube's Mix (no repeats of recent songs, nothing over 15 min) and posts it here (`/ap`) |
 | `/volume <0-200>` | Set the volume |
 | `/join` `/leave` | Join or leave voice (the bot also leaves after 5 minutes idle) |
-| `/say <text>` | Speak the text in voice chat |
+| `/say <text> [giong]` | Speak the text in voice chat. `giong` picks the voice for this message (type a few letters, accents optional; 🎲 = random). Left empty, it uses your `/voice` choice |
+| `/voice [giong]` | Save your voice for `/say` and auto-read messages (`random` = a new voice each time, `default` = back to `TTS_LOCAL_VOICE`). Empty = show your voice and the list |
 | `/ttschannel true/false` | Read every message in this channel aloud (while you're in voice) |
 | `/weather [city]` | Show the weather (no city = your home city) |
 | `/remind <when> <what>` | Set a reminder: `10m`, `2h`, `1h30m`, `14:30`, `mai 8:00`, `25/12 09:00` |
