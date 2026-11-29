@@ -237,7 +237,8 @@ These go to `NOTIFY_CHANNEL_ID` and/or a DM to `OWNER_USER_ID`:
 The owner's `/routine` reminders play a short chime and then the reminder in Dapan's voice (local VieNeu or Edge, same as in Discord) on the speakers of the machine the bot runs on. Audio goes straight to ALSA through FFmpeg, so no desktop or PulseAudio is needed.
 
 - Your user must be able to open the sound card. If `/routine test` says it can't play, run `sudo usermod -aG audio $USER` and restart the services (or reboot).
-- If it plays but you hear nothing, the card may be muted: `sudo apt install alsa-utils`, then `amixer sset Master unmute 80%` and `amixer sset Speaker unmute 100%` (`alsamixer` shows every control).
+- If it plays but you hear nothing, the card is probably muted. Linux brings it up muted at 0% after every boot unless something restores it. Install `alsa-utils` (`sudo apt install alsa-utils`): Dapan then checks `SPEAKER_MIXER` (default `Master`) before each announcement and turns it on at `SPEAKER_MIXER_LEVEL` (default 80%) if it is muted or at zero. `alsamixer` shows every control.
+- Each announcement uses a random local voice (`SPEAKER_VOICES`, default every VieNeu voice, never the same one twice in a row). All of its sentences use that voice, and announcements still play one at a time.
 - `SPEAKER_DEVICE` picks another output (`aplay -L` lists them), `SPEAKER_VOLUME` sets the loudness.
 - Reminders from other people are only posted in Discord, never spoken in your room.
 

@@ -102,11 +102,22 @@ pub(crate) async fn synthesize(
     http: &reqwest::Client,
     text: &str,
 ) -> Result<(Vec<u8>, String)> {
+    synthesize_with(cfg, http, text, None).await
+}
+
+/// Like [`synthesize`], with a local voice other than `TTS_LOCAL_VOICE` (`None` = that one).
+pub(crate) async fn synthesize_with(
+    cfg: &Config,
+    http: &reqwest::Client,
+    text: &str,
+    voice: Option<&str>,
+) -> Result<(Vec<u8>, String)> {
     let t = Instant::now();
     let mut note = String::new();
     let mut local_result = None;
     if let Some(url) = &cfg.tts_local_url {
-        match local::synthesize(http, url, cfg.tts_local_voice.as_deref(), text).await {
+        let voice = voice.or(cfg.tts_local_voice.as_deref());
+        match local::synthesize(http, url, voice, text).await {
             Ok(wav) => local_result = Some(wav),
             Err(e) => {
                 tracing::warn!("local TTS failed, falling back to Edge: {e:#}");

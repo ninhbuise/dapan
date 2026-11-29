@@ -37,3 +37,21 @@ pub async fn synthesize(
     }
     Ok(bytes)
 }
+
+#[derive(serde::Deserialize)]
+struct Voices {
+    voices: Vec<String>,
+}
+
+/// Names of every voice the local server offers.
+pub async fn voices(http: &reqwest::Client, base_url: &str) -> Result<Vec<String>> {
+    let v: Voices = http
+        .get(format!("{}/voices", base_url.trim_end_matches('/')))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(v.voices)
+}

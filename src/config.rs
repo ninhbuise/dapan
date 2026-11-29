@@ -56,6 +56,11 @@ pub struct Config {
     pub speaker_device: String,
     /// Loudness of speaker announcements (1.0 = as synthesised).
     pub speaker_volume: f32,
+    /// Local voices announcements pick from at random; `None` = every voice the server has.
+    pub speaker_voices: Option<Vec<String>>,
+    /// ALSA mixer control turned back on when muted (`None` = leave the mixer alone).
+    pub speaker_mixer: Option<String>,
+    pub speaker_mixer_level: String,
     /// Default active hours of /routine reminders; `None` = around the clock.
     pub routine_hours: Option<crate::routines::Window>,
 
@@ -131,6 +136,21 @@ impl Config {
             movie_channel_id: opt_parse("MOVIE_CHANNEL_ID")?,
             speaker_device: opt("SPEAKER_DEVICE").unwrap_or_else(|| "default".into()),
             speaker_volume: opt_parse("SPEAKER_VOLUME")?.unwrap_or(1.0),
+            speaker_voices: match opt("SPEAKER_VOICES").as_deref() {
+                None | Some("random") => None,
+                Some(v) => Some(
+                    v.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                ),
+            },
+            speaker_mixer: match opt("SPEAKER_MIXER").as_deref() {
+                Some("off" | "none") => None,
+                Some(c) => Some(c.to_string()),
+                None => Some("Master".into()),
+            },
+            speaker_mixer_level: opt("SPEAKER_MIXER_LEVEL").unwrap_or_else(|| "80%".into()),
             routine_hours: crate::routines::Window::parse(
                 &opt("ROUTINE_HOURS").unwrap_or_else(|| "07:00-23:00".into()),
             )

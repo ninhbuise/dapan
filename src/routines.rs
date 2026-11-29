@@ -444,12 +444,12 @@ async fn test(
     ctx.defer_ephemeral().await?;
     let text = cau.unwrap_or_else(|| spoken("uống nước"));
     let data = ctx.data();
-    crate::speaker::announce(&data.cfg, &data.http, &text).await?;
+    let voice = crate::speaker::announce(&data.cfg, &data.http, &text).await?;
     ctx.send(
         CreateReply::default()
             .content(format!(
-                "🔊 Đã đọc ra loa `{}`: {text}",
-                data.cfg.speaker_device
+                "🔊 Đã đọc ra loa laptop (giọng **{voice}**): {text}\n\
+                 Không nghe thấy? Xem log: `journalctl --user -u dapan -n 30`"
             ))
             .ephemeral(true),
     )

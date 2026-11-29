@@ -1,38 +1,112 @@
 //! Speaks text out loud on the machine Dapan runs on (the laptop's own speakers),
 //! with the same voice as in Discord. Audio goes to ALSA through FFmpeg.
 
+use std::hash::{BuildHasher, RandomState};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex as StdMutex};
 
 use anyhow::{Context as _, Result, bail};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::config::Config;
-use crate::tts::{split, synthesize};
+use crate::tts::{local, split, synthesize_with};
 
 /// One announcement at a time, so two reminders never talk over each other.
 static TURN: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// Voice of the previous announcement, so the random pick doesn't repeat it.
+static LAST_VOICE: StdMutex<Option<String>> = StdMutex::new(None);
 
-/// Plays a short chime, then reads `text` aloud on the local speakers.
-pub async fn announce(cfg: &Config, http: &reqwest::Client, text: &str) -> Result<()> {
+/// Plays a short chime, then reads `text` aloud on the local speakers. Returns the voice used.
+pub async fn announce(cfg: &Config, http: &reqwest::Client, text: &str) -> Result<String> {
     let chunks = split::split(text);
     if chunks.is_empty() {
-        return Ok(());
+        return Ok(String::new());
     }
+    // One voice for the whole announcement.
+    let voice = pick_voice(cfg, http).await;
+    let voice = voice.as_deref();
     // Synthesise the first chunk before taking the turn, so the chime is followed by speech
     // right away instead of a pause.
-    let (first, _) = synthesize(cfg, http, &chunks[0]).await?;
+    let (first, _) = synthesize_with(cfg, http, &chunks[0], voice).await?;
     let _turn = TURN.lock().await;
+    ensure_mixer(cfg).await;
     if let Err(e) = chime(cfg).await {
         tracing::warn!("speaker chime failed: {e:#}");
     }
     play(cfg, first).await?;
     for chunk in &chunks[1..] {
-        let (audio, _) = synthesize(cfg, http, chunk).await?;
+        let (audio, _) = synthesize_with(cfg, http, chunk, voice).await?;
         play(cfg, audio).await?;
     }
-    Ok(())
+    Ok(voice.unwrap_or("mặc định").to_string())
+}
+
+/// A random local voice from `SPEAKER_VOICES` ("random" = every voice the server has),
+/// never the same as last time when there is a choice. `None` = the default voice.
+async fn pick_voice(cfg: &Config, http: &reqwest::Client) -> Option<String> {
+    let url = cfg.tts_local_url.as_deref()?;
+    let pool: Vec<String> = match &cfg.speaker_voices {
+        Some(list) => list.clone(),
+        None => match local::voices(http, url).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("could not list local voices: {e:#}");
+                return None;
+            }
+        },
+    };
+    let mut last = LAST_VOICE.lock().unwrap();
+    let choices: Vec<&String> = pool
+        .iter()
+        .filter(|v| pool.len() < 2 || Some(*v) != last.as_ref())
+        .collect();
+    if choices.is_empty() {
+        return None;
+    }
+    let i = (RandomState::new().hash_one(std::time::SystemTime::now()) as usize) % choices.len();
+    let v = choices[i].clone();
+    *last = Some(v.clone());
+    Some(v)
+}
+
+/// After a reboot the sound card comes up muted at 0% (nothing restores it). If the mixer
+/// control is off or at zero, turn it on at `SPEAKER_MIXER_LEVEL`. Needs `amixer` (alsa-utils).
+async fn ensure_mixer(cfg: &Config) {
+    let Some(control) = cfg.speaker_mixer.as_deref() else {
+        return;
+    };
+    let out = match tokio::process::Command::new("amixer")
+        .args(["sget", control])
+        .output()
+        .await
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) => {
+            tracing::warn!(
+                "amixer sget {control}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(
+                "amixer not found, can't check the speaker volume (apt install alsa-utils): {e}"
+            );
+            return;
+        }
+    };
+    if !(out.contains("[off]") || out.contains("[0%]")) {
+        return;
+    }
+    tracing::info!(
+        "speaker {control} was muted, setting it to {}",
+        cfg.speaker_mixer_level
+    );
+    let _ = tokio::process::Command::new("amixer")
+        .args(["-q", "sset", control, &cfg.speaker_mixer_level, "unmute"])
+        .status()
+        .await;
 }
 
 /// Two soft rising notes.
