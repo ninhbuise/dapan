@@ -49,5 +49,34 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    // Jellyfin items already announced (or present when the feature was first turned on).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS jellyfin_seen (
+            item_id TEXT    PRIMARY KEY,
+            seen_at INTEGER NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
+    // Channel per guild that gets new-movie posts (/movies setup).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS movie_channels (
+            guild_id   INTEGER PRIMARY KEY,
+            channel_id INTEGER NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS kv (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
     Ok(pool)
 }

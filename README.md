@@ -213,6 +213,7 @@ systemctl --user status dapan dapan-tts actions-runner
 | `/remind <when> <what>` | Set a reminder: `10m`, `2h`, `1h30m`, `14:30`, `mai 8:00`, `25/12 09:00` |
 | `/reminders` `/remind-delete <id>` | List or delete your reminders |
 | `/calendar` | Show today's and tomorrow's schedule (private) |
+| `/movies setup [channel]` `/movies test` `/movies off` | (Bot owner) Pick the channel for new-movie posts from Jellyfin, send a sample post with the newest movie, or turn the posts off |
 | `/tasks` | What Dapan is doing now, and how long recent tasks took, step by step (🐢 = slower than 5 s) |
 | `/help` `/ping` | |
 
@@ -224,6 +225,8 @@ These go to `NOTIFY_CHANNEL_ID` and/or a DM to `OWNER_USER_ID`:
 - **Every hour**: a check of the next 3 hours for heavy rain (≥10 mm/h), storms or heat (≥37°C). Each kind of alert is sent at most once a day.
 - **Calendar**: a reminder `REMIND_BEFORE_MIN` minutes before each event, and another when it starts.
 
+**New movies (Jellyfin)** go to the channel picked with `/movies setup` (or, if none, `MOVIE_CHANNEL_ID`, then `NOTIFY_CHANNEL_ID`). Create an API key in Jellyfin → Dashboard → API Keys and put it in `JELLYFIN_API_KEY`. Dapan checks Jellyfin every minute and posts each new movie with its poster, and new episodes grouped by series (more than 5 movies at once become a single list). The first run only records what is already in the library, so nothing old is posted. Set `JELLYFIN_PUBLIC_URL` to make the titles link to the movie in Jellyfin.
+
 ## Development
 
 ```powershell
@@ -232,7 +235,7 @@ cargo test -- --include-ignored  # also tests Edge TTS + Open-Meteo for real (ne
 cargo clippy
 ```
 
-Code layout: `src/music` (playback and Spotify/YouTube link handling), `src/tts` (voice: `local.rs` VieNeu client, `edge.rs` Microsoft, `split.rs` sentence splitting), `src/weather`, `src/calendar` (iCal + reminders), `src/tracker.rs` (/tasks timings), `src/scheduler.rs` (background jobs), and `tts-server/` (the Python VieNeu server).
+Code layout: `src/music` (playback and Spotify/YouTube link handling), `src/tts` (voice: `local.rs` VieNeu client, `edge.rs` Microsoft, `split.rs` sentence splitting), `src/weather`, `src/calendar` (iCal + reminders), `src/tracker.rs` (/tasks timings), `src/scheduler.rs` (background jobs), `src/movies.rs` (new-movie posts from Jellyfin), and `tts-server/` (the Python VieNeu server).
 
 ### Notes
 

@@ -43,6 +43,15 @@ pub struct Config {
     /// User services whose stop should raise a health alert (HEALTH_SERVICES, comma separated).
     pub health_services: Vec<String>,
 
+    /// Jellyfin server the bot watches for new movies (JELLYFIN_URL).
+    pub jellyfin_url: String,
+    /// Jellyfin API key; the new-movie announcements are off without it.
+    pub jellyfin_api_key: Option<String>,
+    /// Address people open Jellyfin at, used for links in the announcements.
+    pub jellyfin_public_url: Option<String>,
+    /// Channel for new-movie announcements; falls back to NOTIFY_CHANNEL_ID.
+    pub movie_channel_id: Option<u64>,
+
     pub database_path: String,
 }
 
@@ -105,6 +114,14 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
+            jellyfin_url: opt("JELLYFIN_URL")
+                .unwrap_or_else(|| "http://127.0.0.1:8096".into())
+                .trim_end_matches('/')
+                .to_string(),
+            jellyfin_api_key: opt("JELLYFIN_API_KEY"),
+            jellyfin_public_url: opt("JELLYFIN_PUBLIC_URL")
+                .map(|u| u.trim_end_matches('/').to_string()),
+            movie_channel_id: opt_parse("MOVIE_CHANNEL_ID")?,
             database_path: opt("DATABASE_PATH").unwrap_or_else(|| "data/dapan.db".into()),
         })
     }
