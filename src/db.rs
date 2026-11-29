@@ -98,6 +98,21 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    // Columns added after the tables above first shipped. SQLite has no ADD COLUMN IF NOT
+    // EXISTS, so an existing column ("duplicate column name") is fine.
+    // reminders.speak: read aloud on the laptop (owner only). routines.last_msg_id: the
+    // message the routine posted last time, deleted when it posts the next one.
+    for sql in [
+        "ALTER TABLE reminders ADD COLUMN speak INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE routines ADD COLUMN last_msg_id INTEGER",
+    ] {
+        if let Err(e) = sqlx::query(sql).execute(&pool).await
+            && !e.to_string().contains("duplicate column name")
+        {
+            return Err(e.into());
+        }
+    }
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS kv (
             key   TEXT PRIMARY KEY,

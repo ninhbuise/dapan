@@ -111,7 +111,8 @@ TTS_PITCH=0
 The person adding it needs **Manage Server** permission. New commands can take a few minutes to appear; Ctrl+R in Discord reloads them.
 
 What's shared and what's private:
-- Music, TTS, `/weather` and `/remind` work for everyone.
+- Music, TTS, `/weather`, `/remind` and `/routine` work for everyone. Their replies (set, list, delete, pause) are private: only the person who ran the command sees them.
+- Reading reminders aloud on the server's speakers (`doc_to`) is for the bot owner (`OWNER_USER_ID`) only; anyone else who sets it gets an error, and with no owner set nobody can.
 - `/calendar` shows your Google Calendar only to you (`OWNER_USER_ID`). Everyone else sees only their own reminders, and the reply is private.
 - The morning brief and weather/calendar alerts go only to you.
 
@@ -212,10 +213,10 @@ systemctl --user status dapan dapan-tts actions-runner
 | `/voice [giong]` | Save your voice for `/say` and auto-read messages (`random` = a new voice each time, `default` = back to `TTS_LOCAL_VOICE`). Empty = show your voice and the list |
 | `/ttschannel true/false` | Read every message in this channel aloud (while you're in voice) |
 | `/weather [city]` | Show the weather (no city = your home city) |
-| `/remind <when> <what>` | Set a reminder: `10m`, `2h`, `1h30m`, `14:30`, `mai 8:00`, `25/12 09:00` |
+| `/remind <when> <what> [doc_to]` | Set a reminder: `10m`, `2h`, `1h30m`, `14:30`, `mai 8:00`, `25/12 09:00`. For the bot owner it is also read aloud on the server's speakers (`doc_to: False` = message only) |
 | `/reminders` `/remind-delete <id>` | List or delete your reminders |
 | `/calendar` | Show today's and tomorrow's schedule (private) |
-| `/routine add <noi_dung> [moi] [khung_gio] [doc_to]` | Repeating reminder, written naturally: `uống nước mỗi 30min`, `đứng dậy vận động sau mỗi 1h`, `nghỉ mắt mỗi 20p`. `moi` sets the interval if it isn't in the text; `khung_gio` limits it to hours like `08:00-22:00` (default `ROUTINE_HOURS`, `all` = around the clock). For the bot owner it is also read aloud on the server's speakers (`doc_to: False` = message only) |
+| `/routine add <noi_dung> [moi] [khung_gio] [doc_to]` | Repeating reminder, written naturally: `uống nước mỗi 30min`, `đứng dậy vận động sau mỗi 1h`, `nghỉ mắt mỗi 20p`. `moi` sets the interval if it isn't in the text; `khung_gio` limits it to hours like `08:00-22:00` (default `ROUTINE_HOURS`, `all` = around the clock). For the bot owner it is also read aloud on the server's speakers (`doc_to: False` = message only). Only its newest nudge stays in the channel: each one deletes the one before (pausing or deleting the routine removes the last) |
 | `/routine list` `/routine delete <id>` | List or delete your repeating reminders |
 | `/routine pause [id]` `/routine resume [id]` | Pause or resume one, or all when the id is left out (resuming counts from now) |
 | `/routine test [cau]` | (Bot owner) Read a sentence aloud on the server's speakers, to check the sound |

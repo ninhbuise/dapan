@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Duration, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use poise::CreateReply;
-use poise::serenity_prelude::{ChannelId, CreateEmbed, CreateMessage, Http};
+use poise::serenity_prelude::{ChannelId, CreateEmbed, CreateMessage, Http, MessageId};
 use sqlx::SqlitePool;
 
 use crate::calendar::time_parse::{parse_relative, parse_time};
@@ -215,7 +215,7 @@ const PHRASES: &[&str] = &[
 static LAST_PHRASE: std::sync::Mutex<usize> = std::sync::Mutex::new(usize::MAX);
 
 /// Spoken line in a random wording: "Tới giờ uống nước rồi nè!", "Đừng quên uống nước nha!"…
-fn spoken(text: &str) -> String {
+pub(crate) fn spoken(text: &str) -> String {
     let mut last = LAST_PHRASE.lock().unwrap();
     let mut i = crate::tts::random_below(PHRASES.len() - 1);
     if i >= *last {
@@ -242,8 +242,40 @@ fn spoken_with(text: &str, phrase: usize) -> String {
     PHRASES[phrase % PHRASES.len()].replace("{}", &task)
 }
 
-fn can_speak(cfg: &Config, user: u64) -> bool {
-    cfg.owner_user_id.is_none_or(|o| o == user)
+/// Reading aloud on the laptop is for the bot owner (OWNER_USER_ID) only; with no owner set, nobody.
+pub(crate) fn can_speak(cfg: &Config, user: u64) -> bool {
+    cfg.owner_user_id == Some(user)
+}
+
+/// A reply only the person who ran the command sees (the bot is in friends' servers too).
+pub(crate) async fn whisper(ctx: Context<'_>, text: impl Into<String>) -> Result<(), Error> {
+    ctx.send(CreateReply::default().content(text).ephemeral(true))
+        .await?;
+    Ok(())
+}
+
+/// Deletes the message a routine posted last time (already gone or no permission: ignored).
+async fn delete_last(http: &Http, channel: i64, msg: Option<i64>) {
+    if let Some(msg) = msg
+        && let Err(e) = ChannelId::new(channel as u64)
+            .delete_message(http, MessageId::new(msg as u64))
+            .await
+    {
+        tracing::debug!("routine: old message {msg} not deleted: {e}");
+    }
+}
+
+/// The last messages of the caller's routines picked by `id` (None = all), for deleting.
+async fn last_messages(db: &SqlitePool, user: i64, id: Option<i64>) -> Result<Vec<(i64, Option<i64>)>> {
+    Ok(sqlx::query_as(
+        "SELECT channel_id, last_msg_id FROM routines
+         WHERE user_id = ? AND (? IS NULL OR id = ?) AND last_msg_id IS NOT NULL",
+    )
+    .bind(user)
+    .bind(id)
+    .bind(id)
+    .fetch_all(db)
+    .await?)
 }
 
 fn window_of(start: Option<i64>, end: Option<i64>) -> Option<Window> {
@@ -277,11 +309,14 @@ async fn add(
     #[description = "Chỉ nhắc trong khung giờ, vd 08:00-22:00 (all = cả ngày)"] khung_gio: Option<
         String,
     >,
-    #[description = "Đọc to ra loa laptop (mặc định: có, chỉ chủ bot)"] doc_to: Option<bool>,
+    #[description = "Đọc to ra loa laptop (chỉ chủ bot, mặc định: có)"] doc_to: Option<bool>,
 ) -> Result<(), Error> {
     let data = ctx.data();
     let cfg = &data.cfg;
     let user = ctx.author().id.get();
+    if doc_to == Some(true) && !can_speak(cfg, user) {
+        bail!("🔇 Chỉ chủ bot mới dùng được `doc_to` (đọc ra loa laptop). Bỏ ô đó đi là Dapan nhắc bằng tin nhắn nha");
+    }
 
     let (text, from_text) = parse_phrase(&noi_dung);
     let every = match moi {
@@ -302,8 +337,7 @@ async fn add(
         Some(k) => Window::parse(&k)?,
         None => cfg.routine_hours,
     };
-    let wants_speak = doc_to.unwrap_or(true);
-    let speak = wants_speak && can_speak(cfg, user);
+    let speak = doc_to.unwrap_or(true) && can_speak(cfg, user);
 
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routines WHERE user_id = ?")
         .bind(user as i64)
@@ -340,13 +374,8 @@ async fn add(
     );
     if speak {
         reply.push_str("\n🔊 Dapan sẽ đọc to ra loa laptop nữa nha");
-    } else if wants_speak && doc_to.is_some() {
-        reply.push_str(
-            "\n🔇 Chỉ chủ bot mới được đọc ra loa laptop, Dapan sẽ nhắc bằng tin nhắn thôi nha",
-        );
     }
-    ctx.say(reply).await?;
-    Ok(())
+    whisper(ctx, reply).await
 }
 
 /// Danh sách nhắc lặp của bạn
@@ -394,19 +423,21 @@ async fn list(ctx: Context<'_>) -> Result<(), Error> {
 /// Xoá một nhắc lặp
 #[poise::command(slash_command)]
 async fn delete(ctx: Context<'_>, #[description = "Mã nhắc (#)"] id: i64) -> Result<(), Error> {
+    let user = ctx.author().id.get() as i64;
+    let old = last_messages(&ctx.data().db, user, Some(id)).await?;
     let n = sqlx::query("DELETE FROM routines WHERE id = ? AND user_id = ?")
         .bind(id)
-        .bind(ctx.author().id.get() as i64)
+        .bind(user)
         .execute(&ctx.data().db)
         .await?
         .rows_affected();
     if n == 0 {
-        ctx.say(format!("Không thấy nhắc lặp `#{id}` của bạn"))
-            .await?;
-    } else {
-        ctx.say(format!("Đã xoá nhắc lặp `#{id}` 🗑️")).await?;
+        return whisper(ctx, format!("Không thấy nhắc lặp `#{id}` của bạn")).await;
     }
-    Ok(())
+    for (channel, msg) in old {
+        delete_last(ctx.http(), channel, msg).await;
+    }
+    whisper(ctx, format!("Đã xoá nhắc lặp `#{id}` 🗑️")).await
 }
 
 /// Tạm dừng một nhắc lặp (hoặc tất cả nếu bỏ trống)
@@ -416,21 +447,28 @@ async fn pause(
     #[description = "Mã nhắc (#), bỏ trống = tất cả"] id: Option<i64>,
 ) -> Result<(), Error> {
     let user = ctx.author().id.get() as i64;
-    let n =
-        sqlx::query("UPDATE routines SET paused = 1 WHERE user_id = ? AND (? IS NULL OR id = ?)")
+    for (channel, msg) in last_messages(&ctx.data().db, user, id).await? {
+        delete_last(ctx.http(), channel, msg).await;
+    }
+    let n = sqlx::query(
+        "UPDATE routines SET paused = 1, last_msg_id = NULL
+         WHERE user_id = ? AND (? IS NULL OR id = ?)",
+    )
             .bind(user)
             .bind(id)
             .bind(id)
             .execute(&ctx.data().db)
             .await?
             .rows_affected();
-    ctx.say(match (n, id) {
-        (0, _) => "Không có nhắc lặp nào để tạm dừng 🤔".to_string(),
-        (_, Some(id)) => format!("⏸️ Đã tạm dừng `#{id}`, bật lại bằng `/routine resume`"),
-        (n, None) => format!("⏸️ Đã tạm dừng {n} nhắc lặp, bật lại bằng `/routine resume`"),
-    })
-    .await?;
-    Ok(())
+    whisper(
+        ctx,
+        match (n, id) {
+            (0, _) => "Không có nhắc lặp nào để tạm dừng 🤔".to_string(),
+            (_, Some(id)) => format!("⏸️ Đã tạm dừng `#{id}`, bật lại bằng `/routine resume`"),
+            (n, None) => format!("⏸️ Đã tạm dừng {n} nhắc lặp, bật lại bằng `/routine resume`"),
+        },
+    )
+    .await
 }
 
 /// Bật lại nhắc lặp đã tạm dừng (hoặc tất cả nếu bỏ trống)
@@ -460,13 +498,15 @@ async fn resume(
             .execute(&data.db)
             .await?;
     }
-    ctx.say(if rows.is_empty() {
-        "Không có nhắc lặp nào đang tạm dừng 🤔".to_string()
-    } else {
-        format!("▶️ Đã bật lại {} nhắc lặp", rows.len())
-    })
-    .await?;
-    Ok(())
+    whisper(
+        ctx,
+        if rows.is_empty() {
+            "Không có nhắc lặp nào đang tạm dừng 🤔".to_string()
+        } else {
+            format!("▶️ Đã bật lại {} nhắc lặp", rows.len())
+        },
+    )
+    .await
 }
 
 /// Đọc thử một câu ra loa laptop (chủ bot)
@@ -511,16 +551,17 @@ pub async fn fire_due(
         Option<i64>,
         bool,
         i64,
+        Option<i64>,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, user_id, channel_id, text, every_secs, win_start, win_end, speak, next_at
+        "SELECT id, user_id, channel_id, text, every_secs, win_start, win_end, speak, next_at, last_msg_id
          FROM routines WHERE paused = 0 AND next_at <= ?",
     )
     .bind(now.timestamp())
     .fetch_all(db)
     .await?;
 
-    for (id, user, channel, text, every, ws, we, speak, due) in rows {
+    for (id, user, channel, text, every, ws, we, speak, due, last) in rows {
         let next = next_fire(due, every, now.timestamp(), cfg.tz, window_of(ws, we));
         sqlx::query("UPDATE routines SET next_at = ? WHERE id = ?")
             .bind(next)
@@ -535,8 +576,17 @@ pub async fn fire_due(
         let msg = CreateMessage::new().content(format!(
             "🔁 <@{user}> ơi, đến giờ **{text}** rồi nè! (｡•̀ᴗ-)✧ · lần tới <t:{next}:t> · `#{id}`"
         ));
-        if let Err(e) = ChannelId::new(channel as u64).send_message(http, msg).await {
-            tracing::warn!("routine #{id} delivery failed: {e}");
+        // Only the newest nudge stays in the channel: the previous one goes.
+        delete_last(http, channel, last).await;
+        match ChannelId::new(channel as u64).send_message(http, msg).await {
+            Ok(m) => {
+                sqlx::query("UPDATE routines SET last_msg_id = ? WHERE id = ?")
+                    .bind(m.id.get() as i64)
+                    .bind(id)
+                    .execute(db)
+                    .await?;
+            }
+            Err(e) => tracing::warn!("routine #{id} delivery failed: {e}"),
         }
         if speak && can_speak(cfg, user as u64) {
             let (cfg, client, line) = (cfg.clone(), client.clone(), spoken(&text));

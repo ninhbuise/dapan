@@ -9,6 +9,7 @@ use poise::serenity_prelude::CreateEmbed;
 use sqlx::SqlitePool;
 
 use crate::notify::PINK;
+use crate::routines::{can_speak, whisper};
 use crate::{Context, Data, Error};
 
 pub fn commands() -> Vec<poise::Command<Data, Error>> {
@@ -20,28 +21,36 @@ pub fn commands() -> Vec<poise::Command<Data, Error>> {
 async fn remind(
     ctx: Context<'_>,
     #[description = "Khi nào? vd: 10m, 2h, 14:30, mai 8:00, 25/12 09:00"] when: String,
-    #[description = "Nhắc việc gì?"]
-    #[rest]
-    text: String,
+    // (no #[rest]: doc_to has to come after it, so as a prefix command the text goes in quotes)
+    #[description = "Nhắc việc gì?"] text: String,
+    #[description = "Đọc to ra loa laptop (chỉ chủ bot, mặc định: có)"] doc_to: Option<bool>,
 ) -> Result<(), Error> {
-    let tz = ctx.data().cfg.tz;
-    let at = time_parse::parse_when(&when, Utc::now().with_timezone(&tz))?;
+    let cfg = &ctx.data().cfg;
+    let user = ctx.author().id.get();
+    if doc_to == Some(true) && !can_speak(cfg, user) {
+        anyhow::bail!("🔇 Chỉ chủ bot mới dùng được `doc_to` (đọc ra loa laptop). Bỏ ô đó đi là Dapan nhắc bằng tin nhắn nha");
+    }
+    let speak = doc_to.unwrap_or(true) && can_speak(cfg, user);
+    let at = time_parse::parse_when(&when, Utc::now().with_timezone(&cfg.tz))?;
     let res = sqlx::query(
-        "INSERT INTO reminders (user_id, channel_id, text, remind_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO reminders (user_id, channel_id, text, remind_at, speak) VALUES (?, ?, ?, ?, ?)",
     )
-    .bind(ctx.author().id.get() as i64)
+    .bind(user as i64)
     .bind(ctx.channel_id().get() as i64)
     .bind(&text)
     .bind(at.timestamp())
+    .bind(speak)
     .execute(&ctx.data().db)
     .await?;
-    ctx.say(format!(
+    let mut reply = format!(
         "Okiee! Dapan sẽ nhắc bạn **{text}** lúc <t:{ts}:F> (<t:{ts}:R>) ⏰ · mã `#{id}`",
         ts = at.timestamp(),
         id = res.last_insert_rowid()
-    ))
-    .await?;
-    Ok(())
+    );
+    if speak {
+        reply.push_str("\n🔊 Dapan sẽ đọc to ra loa laptop nữa nha");
+    }
+    whisper(ctx, reply).await
 }
 
 /// Danh sách lời nhắc của bạn
@@ -82,12 +91,10 @@ async fn remind_delete(
         .execute(&ctx.data().db)
         .await?;
     if res.rows_affected() == 0 {
-        ctx.say(format!("Không thấy lời nhắc `#{id}` của bạn"))
-            .await?;
+        whisper(ctx, format!("Không thấy lời nhắc `#{id}` của bạn")).await
     } else {
-        ctx.say(format!("Đã xoá lời nhắc `#{id}` 🗑️")).await?;
+        whisper(ctx, format!("Đã xoá lời nhắc `#{id}` 🗑️")).await
     }
-    Ok(())
 }
 
 /// Lịch hôm nay và ngày mai

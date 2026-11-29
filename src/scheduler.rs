@@ -122,13 +122,22 @@ async fn clock(s: Shared) {
 }
 
 async fn due_reminders(s: &Shared, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT id, user_id, channel_id, text FROM reminders WHERE sent = 0 AND remind_at <= ?",
+    let rows: Vec<(i64, i64, i64, String, bool)> = sqlx::query_as(
+        "SELECT id, user_id, channel_id, text, speak FROM reminders WHERE sent = 0 AND remind_at <= ?",
     )
     .bind(now.timestamp())
     .fetch_all(&s.db)
     .await?;
-    for (id, user, channel, text) in rows {
+    for (id, user, channel, text, speak) in rows {
+        // Read aloud on the laptop: the owner's reminders only (checked again here).
+        if speak && crate::routines::can_speak(&s.cfg, user as u64) {
+            let (cfg, client, line) = (s.cfg.clone(), s.client.clone(), crate::routines::spoken(&text));
+            tokio::spawn(async move {
+                if let Err(e) = crate::speaker::announce(&cfg, &client, &line).await {
+                    tracing::warn!("reminder #{id} speaker failed: {e:#}");
+                }
+            });
+        }
         let msg = CreateMessage::new().content(format!(
             "⏰ <@{user}> ơi, đến giờ rồi nè: **{text}** (｡•̀ᴗ-)✧"
         ));
