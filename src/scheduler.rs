@@ -1,4 +1,4 @@
-//! Background jobs: reminders, calendar notifications, morning brief, weather alerts,
+//! Background jobs: reminders, repeating routines, calendar notifications, morning brief, weather alerts,
 //! iCal refresh, new-movie announcements and idle voice disconnect.
 
 use std::collections::{HashMap, HashSet};
@@ -87,6 +87,9 @@ async fn clock(s: Shared) {
 
         if let Err(e) = due_reminders(&s, now).await {
             tracing::warn!("reminders: {e:#}");
+        }
+        if let Err(e) = crate::routines::fire_due(&s.http, &s.cfg, &s.client, &s.db, now).await {
+            tracing::warn!("routines: {e:#}");
         }
         calendar_events(&s, now, &mut sent_events).await;
 

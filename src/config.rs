@@ -52,6 +52,13 @@ pub struct Config {
     /// Channel for new-movie announcements; falls back to NOTIFY_CHANNEL_ID.
     pub movie_channel_id: Option<u64>,
 
+    /// ALSA device the laptop speaker announcements play on (SPEAKER_DEVICE).
+    pub speaker_device: String,
+    /// Loudness of speaker announcements (1.0 = as synthesised).
+    pub speaker_volume: f32,
+    /// Default active hours of /routine reminders; `None` = around the clock.
+    pub routine_hours: Option<crate::routines::Window>,
+
     pub database_path: String,
 }
 
@@ -122,6 +129,12 @@ impl Config {
             jellyfin_public_url: opt("JELLYFIN_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_string()),
             movie_channel_id: opt_parse("MOVIE_CHANNEL_ID")?,
+            speaker_device: opt("SPEAKER_DEVICE").unwrap_or_else(|| "default".into()),
+            speaker_volume: opt_parse("SPEAKER_VOLUME")?.unwrap_or(1.0),
+            routine_hours: crate::routines::Window::parse(
+                &opt("ROUTINE_HOURS").unwrap_or_else(|| "07:00-23:00".into()),
+            )
+            .context("ROUTINE_HOURS")?,
             database_path: opt("DATABASE_PATH").unwrap_or_else(|| "data/dapan.db".into()),
         })
     }

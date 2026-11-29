@@ -7,6 +7,7 @@ A cute Vietnamese Discord bot written in Rust.
 - 📊 **Task tracking**: `/tasks` shows what Dapan is doing and how long each step took.
 - ☀️ **Weather**: `/weather`, a morning forecast, and alerts for heavy rain, storms or heat (Open-Meteo, no key needed).
 - 📅 **Calendar**: reminds you before events in Google Calendar, plus your own `/remind` reminders.
+- 🔁 **Repeating reminders**: `/routine add uống nước mỗi 30min` nags you on a schedule, and reads it aloud on the laptop's own speakers.
 
 ## 1. Install the tools (Windows)
 
@@ -213,6 +214,10 @@ systemctl --user status dapan dapan-tts actions-runner
 | `/remind <when> <what>` | Set a reminder: `10m`, `2h`, `1h30m`, `14:30`, `mai 8:00`, `25/12 09:00` |
 | `/reminders` `/remind-delete <id>` | List or delete your reminders |
 | `/calendar` | Show today's and tomorrow's schedule (private) |
+| `/routine add <noi_dung> [moi] [khung_gio] [doc_to]` | Repeating reminder, written naturally: `uống nước mỗi 30min`, `đứng dậy vận động sau mỗi 1h`, `nghỉ mắt mỗi 20p`. `moi` sets the interval if it isn't in the text; `khung_gio` limits it to hours like `08:00-22:00` (default `ROUTINE_HOURS`, `all` = around the clock). For the bot owner it is also read aloud on the server's speakers (`doc_to: False` = message only) |
+| `/routine list` `/routine delete <id>` | List or delete your repeating reminders |
+| `/routine pause [id]` `/routine resume [id]` | Pause or resume one, or all when the id is left out (resuming counts from now) |
+| `/routine test [cau]` | (Bot owner) Read a sentence aloud on the server's speakers, to check the sound |
 | `/movies setup [channel]` `/movies test` `/movies off` | (Bot owner) Pick the channel for new-movie posts from Jellyfin, send a sample post with the newest movie, or turn the posts off |
 | `/tasks` | What Dapan is doing now, and how long recent tasks took, step by step (🐢 = slower than 5 s) |
 | `/help` `/ping` | |
@@ -226,6 +231,15 @@ These go to `NOTIFY_CHANNEL_ID` and/or a DM to `OWNER_USER_ID`:
 - **Calendar**: a reminder `REMIND_BEFORE_MIN` minutes before each event, and another when it starts.
 
 **New movies (Jellyfin)** go to the channel picked with `/movies setup` (or, if none, `MOVIE_CHANNEL_ID`, then `NOTIFY_CHANNEL_ID`). Create an API key in Jellyfin → Dashboard → API Keys and put it in `JELLYFIN_API_KEY`. Dapan checks Jellyfin every minute and posts each new movie with its poster, and new episodes grouped by series (more than 5 movies at once become a single list). The first run only records what is already in the library, so nothing old is posted. Set `JELLYFIN_PUBLIC_URL` to make the titles link to the movie in Jellyfin.
+
+## Laptop speaker (spoken reminders)
+
+The owner's `/routine` reminders play a short chime and then the reminder in Dapan's voice (local VieNeu or Edge, same as in Discord) on the speakers of the machine the bot runs on. Audio goes straight to ALSA through FFmpeg, so no desktop or PulseAudio is needed.
+
+- Your user must be able to open the sound card. If `/routine test` says it can't play, run `sudo usermod -aG audio $USER` and restart the services (or reboot).
+- If it plays but you hear nothing, the card may be muted: `sudo apt install alsa-utils`, then `amixer sset Master unmute 80%` and `amixer sset Speaker unmute 100%` (`alsamixer` shows every control).
+- `SPEAKER_DEVICE` picks another output (`aplay -L` lists them), `SPEAKER_VOLUME` sets the loudness.
+- Reminders from other people are only posted in Discord, never spoken in your room.
 
 ## Development
 

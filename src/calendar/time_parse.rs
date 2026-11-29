@@ -69,7 +69,7 @@ fn local(tz: Tz, d: NaiveDate, t: NaiveTime) -> Result<DateTime<Tz>> {
         .ok_or_else(|| anyhow::anyhow!("thời gian không hợp lệ"))
 }
 
-fn parse_relative(s: &str) -> Option<Duration> {
+pub(crate) fn parse_relative(s: &str) -> Option<Duration> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     let mut total = Duration::zero();
     let mut num = String::new();
@@ -111,7 +111,7 @@ fn parse_relative(s: &str) -> Option<Duration> {
     Some(total)
 }
 
-fn parse_time(s: &str) -> Option<NaiveTime> {
+pub(crate) fn parse_time(s: &str) -> Option<NaiveTime> {
     // 14:30, 7h30, 7h
     let s = s.replace(['h', 'g'], ":");
     let (h, m) = match s.split_once(':') {

@@ -69,6 +69,25 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    // Repeating reminders (/routine). win_start/win_end: active hours in minutes after
+    // midnight, NULL = all day. next_at: unix time of the next fire.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS routines (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            text       TEXT    NOT NULL,
+            every_secs INTEGER NOT NULL,
+            win_start  INTEGER,
+            win_end    INTEGER,
+            speak      INTEGER NOT NULL DEFAULT 0,
+            paused     INTEGER NOT NULL DEFAULT 0,
+            next_at    INTEGER NOT NULL
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS kv (
             key   TEXT PRIMARY KEY,

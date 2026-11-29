@@ -97,7 +97,11 @@ async fn pitch_shift(
 
 /// Synthesises one chunk with the local server (if configured) or Edge, then applies
 /// pitch/speed. Returns the audio and a short timing summary for /tasks.
-async fn synthesize(cfg: &Config, http: &reqwest::Client, text: &str) -> Result<(Vec<u8>, String)> {
+pub(crate) async fn synthesize(
+    cfg: &Config,
+    http: &reqwest::Client,
+    text: &str,
+) -> Result<(Vec<u8>, String)> {
     let t = Instant::now();
     let mut note = String::new();
     let mut local_result = None;

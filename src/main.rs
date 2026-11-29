@@ -8,7 +8,9 @@ mod health;
 mod movies;
 mod music;
 mod notify;
+mod routines;
 mod scheduler;
+mod speaker;
 mod tracker;
 mod tts;
 mod weather;
@@ -128,6 +130,7 @@ async fn main() -> anyhow::Result<()> {
     commands.extend(tts::commands());
     commands.extend(weather::commands());
     commands.extend(calendar::commands());
+    commands.extend(routines::commands());
     commands.extend(health::commands());
     commands.extend(movies::commands());
 
@@ -318,7 +321,7 @@ async fn help(ctx: Context<'_>) -> Result<(), Error> {
         .title("Dapan có thể làm gì nè? (◕‿◕✿)")
         .description(lines.join("\n"))
         .footer(serenity::CreateEmbedFooter::new(
-            "nhạc 🎶 · đọc chữ 🗣️ · thời tiết ☀️ · nhắc lịch 📅",
+            "nhạc 🎶 · đọc chữ 🗣️ · thời tiết ☀️ · nhắc lịch 📅 · nhắc lặp 🔁",
         ))
         .color(notify::PINK);
     ctx.send(poise::CreateReply::default().embed(e).ephemeral(true))
