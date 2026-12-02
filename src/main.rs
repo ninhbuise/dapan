@@ -14,6 +14,7 @@ mod speaker;
 mod tracker;
 mod tts;
 mod weather;
+mod word_chain;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -51,6 +52,8 @@ pub struct Data {
     pub calendar: Arc<RwLock<Vec<calendar::ical::Occurrence>>>,
     /// What the bot is doing now and how long recent tasks took (/tasks).
     pub tracker: tracker::Tracker,
+    /// Word-chain games, keyed by their Discord thread.
+    pub word_chain: word_chain::GameState,
 }
 
 impl Data {
@@ -123,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
         tts_locks: StdMutex::new(HashMap::new()),
         calendar: Arc::new(RwLock::new(Vec::new())),
         tracker: tracker::Tracker::default(),
+        word_chain: word_chain::GameState::default(),
     };
 
     let mut commands = vec![ping(), help(), tasks()];
@@ -133,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
     commands.extend(routines::commands());
     commands.extend(health::commands());
     commands.extend(movies::commands());
+    commands.extend(word_chain::commands());
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
@@ -213,6 +218,7 @@ async fn event_handler(
     event: &serenity::FullEvent,
 ) -> Result<(), Error> {
     if let serenity::FullEvent::Message { new_message } = event {
+        word_chain::on_message(fw.serenity_context, fw.user_data, new_message).await?;
         tts::on_message(fw.serenity_context, fw.user_data, new_message).await;
     }
     Ok(())

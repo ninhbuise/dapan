@@ -23,6 +23,7 @@ symphonia = { version = "0.5", features = ["aac", "mp3", "isomp4", "mkv", "ogg",
 tokio = { version = "1.54.1", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+unicode-normalization = "0.1"
 
 [patch.crates-io]
 # Local copy with a connection fix, see vendor/msedge-tts/src/tts/mod.rs ("Patched for dapan").

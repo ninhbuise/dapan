@@ -8,6 +8,7 @@ A cute Vietnamese Discord bot written in Rust.
 - ☀️ **Weather**: `/weather`, a morning forecast, and alerts for heavy rain, storms or heat (Open-Meteo, no key needed).
 - 📅 **Calendar**: reminds you before events in Google Calendar, plus your own `/remind` reminders.
 - 🔁 **Repeating reminders**: `/routine add uống nước mỗi 30min` nags you on a schedule, and reads it aloud on the laptop's own speakers.
+- 🔤 **Word chain**: `/word-chain` starts a Vietnamese/English word-chain game in a thread, with dictionary-checked turns.
 
 ## 1. Install the tools (Windows)
 
@@ -24,7 +25,7 @@ Open a **new** terminal after installing so the PATH updates. Keep yt-dlp up to 
 
 1. Go to https://discord.com/developers/applications, click **New Application**, open **Bot**, and click **Reset Token**. Copy the token.
 2. On the same page, turn on **Message Content Intent** (needed to read the TTS channel aloud).
-3. Under **OAuth2 → URL Generator**, select the scopes `bot` and `applications.commands`. Then select the permissions *View Channels, Send Messages, Embed Links, Add Reactions, Connect, Speak*. Open the generated link and invite the bot to your server.
+3. Under **OAuth2 → URL Generator**, select the scopes `bot` and `applications.commands`. Then select the permissions *View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Embed Links, Add Reactions, Connect, Speak*. Open the generated link and invite the bot to your server.
 4. To get IDs: in Discord, go to Settings → Advanced and turn on Developer Mode. Then right-click a server, channel or user and choose **Copy ID**.
 
 ## 3. Configure
