@@ -9,21 +9,28 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::config::Config;
-use crate::tts::{local, split, synthesize_with};
+use crate::tts::local::{self, Gender};
+use crate::tts::{split, synthesize_with};
 
 /// One announcement at a time, so two reminders never talk over each other.
 static TURN: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 /// Voice of the previous announcement, so the random pick doesn't repeat it.
 static LAST_VOICE: StdMutex<Option<String>> = StdMutex::new(None);
 
-/// Plays a short chime, then reads `text` aloud on the local speakers. Returns the voice used.
-pub async fn announce(cfg: &Config, http: &reqwest::Client, text: &str) -> Result<String> {
+/// Plays a short chime, then reads `text` aloud on the local speakers, in a voice of
+/// `gender` when the voice server says which voices those are. Returns the voice used.
+pub async fn announce(
+    cfg: &Config,
+    http: &reqwest::Client,
+    text: &str,
+    gender: Option<Gender>,
+) -> Result<String> {
     let chunks = split::split(text);
     if chunks.is_empty() {
         return Ok(String::new());
     }
     // One voice for the whole announcement.
-    let voice = pick_voice(cfg, http).await;
+    let voice = pick_voice(cfg, http, gender).await;
     let voice = voice.as_deref();
     // Synthesise the first chunk before taking the turn, so the chime is followed by speech
     // right away instead of a pause.
@@ -42,10 +49,15 @@ pub async fn announce(cfg: &Config, http: &reqwest::Client, text: &str) -> Resul
 }
 
 /// A random local voice from `SPEAKER_VOICES` ("random" = every voice the server has),
-/// never the same as last time when there is a choice. `None` = the default voice.
-async fn pick_voice(cfg: &Config, http: &reqwest::Client) -> Option<String> {
+/// of `gender` when the server lists any in that pool, never the same as last time when
+/// there is a choice. `None` = the default voice.
+async fn pick_voice(
+    cfg: &Config,
+    http: &reqwest::Client,
+    gender: Option<Gender>,
+) -> Option<String> {
     let url = cfg.tts_local_url.as_deref()?;
-    let pool: Vec<String> = match &cfg.speaker_voices {
+    let mut pool: Vec<String> = match &cfg.speaker_voices {
         Some(list) => list.clone(),
         None => match local::voices(http, url).await {
             Ok(v) => v,
@@ -55,6 +67,23 @@ async fn pick_voice(cfg: &Config, http: &reqwest::Client) -> Option<String> {
             }
         },
     };
+    if let Some(gender) = gender {
+        match local::voices_of(http, url, gender).await {
+            Ok(of_gender) => {
+                let matching: Vec<String> = pool
+                    .iter()
+                    .filter(|v| of_gender.contains(v))
+                    .cloned()
+                    .collect();
+                if matching.is_empty() {
+                    tracing::warn!("no {gender:?} voice among the speaker voices, using any");
+                } else {
+                    pool = matching;
+                }
+            }
+            Err(e) => tracing::warn!("could not list {gender:?} voices: {e:#}"),
+        }
+    }
     let mut last = LAST_VOICE.lock().unwrap();
     let choices: Vec<&String> = pool
         .iter()

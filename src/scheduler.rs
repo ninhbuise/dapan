@@ -137,7 +137,9 @@ async fn due_reminders(s: &Shared, now: DateTime<Utc>) -> anyhow::Result<()> {
         if speak && crate::routines::can_speak(&s.cfg, user as u64) {
             let (cfg, client, line) = (s.cfg.clone(), s.client.clone(), crate::routines::spoken(&text));
             tokio::spawn(async move {
-                if let Err(e) = crate::speaker::announce(&cfg, &client, &line).await {
+                if let Err(e) =
+                    crate::speaker::announce(&cfg, &client, &line.text, Some(line.gender)).await
+                {
                     tracing::warn!("reminder #{id} speaker failed: {e:#}");
                 }
             });

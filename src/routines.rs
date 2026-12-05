@@ -1,6 +1,7 @@
 //! Repeating reminders ("nhắc uống nước mỗi 30 phút"), posted in Discord and, for the
 //! owner, read aloud on the laptop's speakers.
 
+use crate::tts::local::Gender;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
@@ -199,23 +200,46 @@ pub fn next_fire(base: i64, every: i64, now: i64, tz: Tz, window: Option<Window>
 }
 
 /// Spoken line: "Đến giờ uống nước rồi nè!"
-/// Ways to say a reminder; `{}` is the task ("uống nước").
-const PHRASES: &[&str] = &[
-    "Tới giờ {} rồi nè!",
-    "Đến giờ {} rồi nè!",
-    "Ơi ơi, tới giờ {} rồi đó!",
-    "Đừng quên {} nha!",
-    "Nhắc nhẹ nè, {} thôi nào!",
-    "Nghỉ tay chút, {} đi nè!",
-    "Ê, {} đi bạn ơi!",
-    "Tới giờ {} rồi, làm liền nha!",
+/// Ways to say a reminder; `{}` is the task ("uống nước"). Cute ones are read by a
+/// female voice, plain ones by a male voice.
+const PHRASES: &[(&str, Gender)] = &[
+    // Cute
+    ("Tới giờ {} rồi nè!", Gender::Female),
+    ("Ơi ơi, tới giờ {} rồi đó!", Gender::Female),
+    ("Đừng quên {} nha!", Gender::Female),
+    ("Nhắc nhẹ nè, {} thôi nào!", Gender::Female),
+    ("Nghỉ tay chút, {} đi nè!", Gender::Female),
+    ("Bạn ơi, {} đi nè, đừng để quên nha!", Gender::Female),
+    ("Hihi, tới giờ {} rồi, làm liền nha!", Gender::Female),
+    ("Dapan nhắc nè, {} thôi!", Gender::Female),
+    ("Tèn ten, tới giờ {} rồi nha!", Gender::Female),
+    ("Cố lên nè, {} một chút thôi mà!", Gender::Female),
+    ("Nhớ {} nha, Dapan thương bạn nhất!", Gender::Female),
+    ("Ê hê, {} chưa đó? Làm liền đi nha!", Gender::Female),
+    // Plain
+    ("Đến giờ {} rồi.", Gender::Male),
+    ("Ê, {} đi bạn ơi!", Gender::Male),
+    ("Tới giờ {} rồi, làm luôn đi.", Gender::Male),
+    ("Nhắc bạn: {}.", Gender::Male),
+    ("Đã đến giờ {}.", Gender::Male),
+    ("Dừng tay một chút, {} đi.", Gender::Male),
+    ("Này, {} chưa? Làm ngay nhé.", Gender::Male),
+    ("Lịch nhắc: {}. Bắt đầu thôi.", Gender::Male),
+    ("Đừng trì hoãn nữa, {} đi.", Gender::Male),
+    ("Ông bạn ơi, {} đi chứ!", Gender::Male),
 ];
 
 /// Index of the phrase used last time, so two reminders in a row sound different.
 static LAST_PHRASE: std::sync::Mutex<usize> = std::sync::Mutex::new(usize::MAX);
 
-/// Spoken line in a random wording: "Tới giờ uống nước rồi nè!", "Đừng quên uống nước nha!"…
-pub(crate) fn spoken(text: &str) -> String {
+/// What to read aloud, and the voice gender that fits its tone.
+pub(crate) struct Spoken {
+    pub text: String,
+    pub gender: Gender,
+}
+
+/// Spoken line in a random wording: "Tới giờ uống nước rồi nè!", "Đã đến giờ uống nước."…
+pub(crate) fn spoken(text: &str) -> Spoken {
     let mut last = LAST_PHRASE.lock().unwrap();
     let mut i = crate::tts::random_below(PHRASES.len() - 1);
     if i >= *last {
@@ -225,13 +249,16 @@ pub(crate) fn spoken(text: &str) -> String {
     spoken_with(text, i)
 }
 
-fn spoken_with(text: &str, phrase: usize) -> String {
+fn spoken_with(text: &str, phrase: usize) -> Spoken {
     // "nhắc uống nước" → "uống nước"
     let (task, _) = parse_phrase(text);
     let task = if task.is_empty() { text.trim() } else { &task };
     let lower = task.to_lowercase();
     if lower.starts_with("đến giờ") || lower.starts_with("tới giờ") {
-        return format!("{task} rồi nè!");
+        return Spoken {
+            text: format!("{task} rồi nè!"),
+            gender: Gender::Female,
+        };
     }
     let mut chars = task.chars();
     let task: String = match chars.next() {
@@ -239,7 +266,11 @@ fn spoken_with(text: &str, phrase: usize) -> String {
         Some(c) => c.to_lowercase().chain(chars).collect(),
         None => String::new(),
     };
-    PHRASES[phrase % PHRASES.len()].replace("{}", &task)
+    let (wording, gender) = PHRASES[phrase % PHRASES.len()];
+    Spoken {
+        text: wording.replace("{}", &task),
+        gender,
+    }
 }
 
 /// Reading aloud on the laptop is for the bot owner (OWNER_USER_ID) only; with no owner set, nobody.
@@ -518,9 +549,9 @@ async fn test(
     >,
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    let text = spoken(cau.as_deref().unwrap_or("uống nước"));
+    let Spoken { text, gender } = spoken(cau.as_deref().unwrap_or("uống nước"));
     let data = ctx.data();
-    let voice = crate::speaker::announce(&data.cfg, &data.http, &text).await?;
+    let voice = crate::speaker::announce(&data.cfg, &data.http, &text, Some(gender)).await?;
     ctx.send(
         CreateReply::default()
             .content(format!(
@@ -591,7 +622,9 @@ pub async fn fire_due(
         if speak && can_speak(cfg, user as u64) {
             let (cfg, client, line) = (cfg.clone(), client.clone(), spoken(&text));
             tokio::spawn(async move {
-                if let Err(e) = crate::speaker::announce(&cfg, &client, &line).await {
+                if let Err(e) =
+                    crate::speaker::announce(&cfg, &client, &line.text, Some(line.gender)).await
+                {
                     tracing::warn!("routine #{id} speaker failed: {e:#}");
                 }
             });
@@ -696,22 +729,38 @@ mod tests {
         assert_eq!(fmt_every(86_400), "1 ngày");
     }
 
+    fn wording(text: &str, phrase: usize) -> String {
+        spoken_with(text, phrase).text
+    }
+
     #[test]
     fn spoken_line() {
-        assert_eq!(spoken_with("uống nước", 0), "Tới giờ uống nước rồi nè!");
-        assert_eq!(spoken_with("nhắc uống nước", 3), "Đừng quên uống nước nha!");
+        assert_eq!(wording("uống nước", 0), "Tới giờ uống nước rồi nè!");
+        assert_eq!(wording("nhắc uống nước", 2), "Đừng quên uống nước nha!");
         assert_eq!(
-            spoken_with("Đứng dậy vận động", 5),
+            wording("Đứng dậy vận động", 4),
             "Nghỉ tay chút, đứng dậy vận động đi nè!"
         );
-        assert_eq!(spoken_with("Đến giờ ngủ", 2), "Đến giờ ngủ rồi nè!");
+        assert_eq!(wording("Đến giờ ngủ", 13), "Đến giờ ngủ rồi nè!");
         // Never the same wording twice in a row.
-        let mut prev = spoken("uống nước");
+        let mut prev = spoken("uống nước").text;
         for _ in 0..20 {
-            let next = spoken("uống nước");
+            let next = spoken("uống nước").text;
             assert_ne!(prev, next);
             assert!(next.contains("uống nước"));
             prev = next;
         }
+    }
+
+    #[test]
+    fn cute_wordings_get_a_female_voice_and_plain_ones_a_male_voice() {
+        assert_eq!(spoken_with("uống nước", 0).gender, Gender::Female);
+        let plain = PHRASES
+            .iter()
+            .position(|(w, _)| *w == "Đã đến giờ {}.")
+            .unwrap();
+        assert_eq!(spoken_with("uống nước", plain).gender, Gender::Male);
+        assert!(PHRASES.iter().any(|(_, g)| *g == Gender::Male));
+        assert!(PHRASES.iter().all(|(w, _)| w.matches("{}").count() == 1));
     }
 }

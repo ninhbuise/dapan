@@ -1,7 +1,7 @@
 """Local Vietnamese TTS server for Dapan, using VieNeu-TTS v3 Turbo on the GPU.
 
     POST /tts     {"text": "...", "voice": "Mai Anh"}  ->  audio/wav (48 kHz mono)
-    GET  /voices  ->  {"voices": [...], "default": "..."}
+    GET  /voices  ->  {"voices": [...], "default": "...", "genders": {"Trúc Ly": "female", ...}}
     GET  /health  ->  {"ok": true}
 
 Cloned voices: put a clean 3-8 second WAV clip in tts-server/voices/<name>.wav and
@@ -66,6 +66,12 @@ if VOICES_DIR.is_dir():
         except Exception as e:  # noqa: BLE001
             log(f"could not add voice {clip.name}: {e}")
 ALL_VOICES = preset + cloned
+# "female" / "male" per preset voice, from the model's voice list (cloned voices: unknown).
+GENDERS = {
+    name: info["gender"]
+    for name, info in (getattr(tts, "_preset_voices", None) or {}).items()
+    if isinstance(info, dict) and info.get("gender") in ("female", "male")
+}
 log(f"ready in {time.time() - t0:.1f}s: {len(preset)} preset + {len(cloned)} cloned voices, {SAMPLE_RATE} Hz")
 
 # Warm up so the first real request is fast.
@@ -125,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._json(200, {"ok": True})
         elif self.path == "/voices":
-            self._json(200, {"voices": ALL_VOICES, "default": DEFAULT_VOICE})
+            self._json(200, {"voices": ALL_VOICES, "default": DEFAULT_VOICE, "genders": GENDERS})
         else:
             self._json(404, {"error": "not found"})
 

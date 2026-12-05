@@ -38,13 +38,41 @@ pub async fn synthesize(
     Ok(bytes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Gender {
+    Female,
+    Male,
+}
+
 #[derive(serde::Deserialize)]
 struct Voices {
     voices: Vec<String>,
+    /// Missing from older servers, and for cloned voices.
+    #[serde(default)]
+    genders: std::collections::HashMap<String, Gender>,
 }
 
 /// Names of every voice the local server offers.
 pub async fn voices(http: &reqwest::Client, base_url: &str) -> Result<Vec<String>> {
+    Ok(voice_list(http, base_url).await?.voices)
+}
+
+/// Names of the local voices with this gender (empty if the server doesn't say).
+pub async fn voices_of(
+    http: &reqwest::Client,
+    base_url: &str,
+    gender: Gender,
+) -> Result<Vec<String>> {
+    let list = voice_list(http, base_url).await?;
+    Ok(list
+        .voices
+        .into_iter()
+        .filter(|v| list.genders.get(v) == Some(&gender))
+        .collect())
+}
+
+async fn voice_list(http: &reqwest::Client, base_url: &str) -> Result<Voices> {
     let v: Voices = http
         .get(format!("{}/voices", base_url.trim_end_matches('/')))
         .timeout(Duration::from_secs(5))
@@ -53,5 +81,23 @@ pub async fn voices(http: &reqwest::Client, base_url: &str) -> Result<Vec<String
         .error_for_status()?
         .json()
         .await?;
-    Ok(v.voices)
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_genders_and_works_without_them() {
+        let v: Voices = serde_json::from_str(
+            r#"{"voices":["Trúc Ly","Adam","clone"],"default":"Trúc Ly",
+                "genders":{"Trúc Ly":"female","Adam":"male"}}"#,
+        )
+        .unwrap();
+        assert_eq!(v.genders.get("Adam"), Some(&Gender::Male));
+        assert_eq!(v.genders.get("clone"), None);
+        let old: Voices = serde_json::from_str(r#"{"voices":["Trúc Ly"]}"#).unwrap();
+        assert!(old.genders.is_empty());
+    }
 }
