@@ -5,7 +5,7 @@ A cute Vietnamese Discord bot written in Rust.
 - 🎶 **Music**: plays YouTube links, playlists or searches, and Spotify tracks, albums and playlists (it finds each Spotify song on YouTube).
 - 🗣️ **Text to speech**: reads Vietnamese in voice chat with a local AI voice on your GPU ([VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS), free), or Microsoft's *HoaiMy* voice as a fallback. Long text is read sentence by sentence, and music volume drops while it talks.
 - 📊 **Task tracking**: `/tasks` shows what Dapan is doing and how long each step took.
-- ☀️ **Weather**: `/weather`, a morning forecast, and alerts for heavy rain, storms or heat (Open-Meteo, no key needed).
+- ☀️ **Weather**: `/weather`, a morning forecast, and alerts for heavy rain, storms or heat (Open-Meteo, no key needed). Each server can also get a daily forecast: `/weather-daily set gio:07:00 thanh_pho:Đà Nẵng kenh:#general` (time is in that city's time zone; `show`, `test`, `off`; needs Manage Server).
 - 📅 **Calendar**: reminds you before events in Google Calendar, plus your own `/remind` reminders.
 - 🔁 **Repeating reminders**: `/routine add uống nước mỗi 30min` nags you on a schedule, and reads it aloud on the laptop's own speakers.
 - 🔤 **Word chain**: `/word-chain` starts a game against Dapan in a thread. Vietnamese chains by syllable (*cá mập → mập mạp → mạp…*), English by last letter (*pebble → egg*). Each turn has 30 s (`thoi_gian` sets 5–600 s); run out and you lose. Words are checked against a Vietnamese/English dictionary that the bot downloads to `data/dict/` on its first start (see `src/dictionary.rs`); after that it works offline, and you can add words to those files.

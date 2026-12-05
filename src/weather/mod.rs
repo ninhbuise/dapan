@@ -1,5 +1,7 @@
 //! Weather from Open-Meteo (free, no API key).
 
+pub mod daily;
+
 use anyhow::{Context as _, Result};
 use poise::CreateReply;
 use poise::serenity_prelude::{CreateEmbed, CreateEmbedFooter};
@@ -9,7 +11,7 @@ use crate::notify::PINK;
 use crate::{Context, Data, Error};
 
 pub fn commands() -> Vec<poise::Command<Data, Error>> {
-    vec![weather()]
+    vec![weather(), daily::weather_daily()]
 }
 
 #[derive(Debug, Clone)]
@@ -17,6 +19,8 @@ pub struct Place {
     pub name: String,
     pub lat: f64,
     pub lon: f64,
+    /// IANA time zone, e.g. "Asia/Ho_Chi_Minh" (`None` = the bot's TIMEZONE).
+    pub tz: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +34,7 @@ struct GeoItem {
     longitude: f64,
     admin1: Option<String>,
     country: Option<String>,
+    timezone: Option<String>,
 }
 
 pub async fn geocode(http: &reqwest::Client, city: &str) -> Result<Place> {
@@ -61,6 +66,7 @@ pub async fn geocode(http: &reqwest::Client, city: &str) -> Result<Place> {
         name,
         lat: g.latitude,
         lon: g.longitude,
+        tz: g.timezone,
     })
 }
 
@@ -307,6 +313,7 @@ async fn weather(
             name: data.cfg.home_city.clone(),
             lat: data.cfg.home_lat,
             lon: data.cfg.home_lon,
+            tz: None,
         },
     };
     let f = forecast(&data.http, place.lat, place.lon, data.cfg.tz.name()).await?;

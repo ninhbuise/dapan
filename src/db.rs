@@ -113,6 +113,23 @@ pub async fn connect(path: &str) -> Result<SqlitePool> {
         }
     }
 
+    // Daily forecast per guild (/weather-daily). minute: minutes after midnight in `tz`.
+    // last_sent: local date (YYYY-MM-DD) of the last post, so it goes out once a day.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS weather_daily (
+            guild_id   INTEGER PRIMARY KEY,
+            channel_id INTEGER NOT NULL,
+            city       TEXT    NOT NULL,
+            lat        REAL    NOT NULL,
+            lon        REAL    NOT NULL,
+            tz         TEXT    NOT NULL,
+            minute     INTEGER NOT NULL,
+            last_sent  TEXT
+        )",
+    )
+    .execute(&pool)
+    .await?;
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS kv (
             key   TEXT PRIMARY KEY,

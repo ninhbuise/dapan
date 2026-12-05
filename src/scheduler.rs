@@ -1,4 +1,5 @@
 //! Background jobs: reminders, repeating routines, calendar notifications, morning brief, weather alerts,
+//! daily forecasts per server (/weather-daily),
 //! iCal refresh, new-movie announcements and idle voice disconnect.
 
 use std::collections::{HashMap, HashSet};
@@ -92,6 +93,9 @@ async fn clock(s: Shared) {
             tracing::warn!("routines: {e:#}");
         }
         calendar_events(&s, now, &mut sent_events).await;
+        if let Err(e) = weather::daily::fire_due(&s.http, &s.client, &s.db, now).await {
+            tracing::warn!("daily weather: {e:#}");
+        }
 
         // Morning brief: once a day, within an hour after MORNING_TIME.
         let t = local.time();
