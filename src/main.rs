@@ -4,6 +4,7 @@
 mod calendar;
 mod config;
 mod db;
+mod dictionary;
 mod health;
 mod movies;
 mod music;
@@ -128,6 +129,8 @@ async fn main() -> anyhow::Result<()> {
         tracker: tracker::Tracker::default(),
         word_chain: word_chain::GameState::default(),
     };
+
+    dictionary::spawn_load(http.clone());
 
     let mut commands = vec![ping(), help(), tasks()];
     commands.extend(music::commands());
