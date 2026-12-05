@@ -8,7 +8,7 @@ A cute Vietnamese Discord bot written in Rust.
 - ☀️ **Weather**: `/weather`, a morning forecast, and alerts for heavy rain, storms or heat (Open-Meteo, no key needed).
 - 📅 **Calendar**: reminds you before events in Google Calendar, plus your own `/remind` reminders.
 - 🔁 **Repeating reminders**: `/routine add uống nước mỗi 30min` nags you on a schedule, and reads it aloud on the laptop's own speakers.
-- 🔤 **Word chain**: `/word-chain` starts a Vietnamese/English word-chain game in a thread, checked against a Vietnamese/English dictionary. The bot downloads it to `data/dict/` on its first start (see `src/dictionary.rs`); after that it works offline, and you can add words to those files.
+- 🔤 **Word chain**: `/word-chain` starts a game against Dapan in a thread. Vietnamese chains by syllable (*cá mập → mập mạp → mạp…*), English by last letter (*pebble → egg*). Each turn has 30 s (`thoi_gian` sets 5–600 s); run out and you lose. Words are checked against a Vietnamese/English dictionary that the bot downloads to `data/dict/` on its first start (see `src/dictionary.rs`); after that it works offline, and you can add words to those files.
 
 ## 1. Install the tools (Windows)
 

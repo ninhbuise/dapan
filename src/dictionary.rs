@@ -28,9 +28,45 @@ const TONES: [char; 5] = ['\u{300}', '\u{301}', '\u{303}', '\u{309}', '\u{323}']
 
 static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Language {
+    Vietnamese,
+    English,
+}
+
+impl Language {
+    /// Whether `word` has the shape to be played: Vietnamese words need two syllables or
+    /// more ("cá mập"), English words two letters or more.
+    pub fn playable(self, word: &str) -> bool {
+        match self {
+            Self::Vietnamese => word.split(' ').count() >= 2,
+            Self::English => word.chars().count() >= 2,
+        }
+    }
+
+    /// What the next word must start with: the last syllable in Vietnamese ("cá mập" →
+    /// "mập"), the last letter in English ("pebble" → "e").
+    pub fn tail(self, word: &str) -> &str {
+        match self {
+            Self::Vietnamese => word.rsplit(' ').next().unwrap_or(word),
+            Self::English => word.char_indices().last().map_or(word, |(i, _)| &word[i..]),
+        }
+    }
+
+    /// What `word` starts with, in the same unit as `tail`.
+    pub fn head(self, word: &str) -> &str {
+        match self {
+            Self::Vietnamese => word.split(' ').next().unwrap_or(word),
+            Self::English => word.chars().next().map_or(word, |c| &word[..c.len_utf8()]),
+        }
+    }
+}
+
 pub struct Dictionary {
-    words: HashSet<&'static str>,
-    by_first_letter: HashMap<char, Vec<&'static str>>,
+    vietnamese: HashSet<&'static str>,
+    english: HashSet<&'static str>,
+    /// Words the bot may answer with, by language and `head`.
+    replies: HashMap<Language, HashMap<&'static str, Vec<&'static str>>>,
 }
 
 /// The dictionary, or `None` while it is still loading (or failed to load).
@@ -43,7 +79,11 @@ pub fn spawn_load(http: reqwest::Client) {
     tokio::spawn(async move {
         match load(&http).await {
             Ok(dictionary) => {
-                tracing::info!("từ điển nối từ: {} từ", dictionary.words.len());
+                tracing::info!(
+                    "từ điển nối từ: {} từ Việt, {} từ Anh",
+                    dictionary.vietnamese.len(),
+                    dictionary.english.len()
+                );
                 let _ = DICTIONARY.set(dictionary);
             }
             Err(e) => tracing::error!("không tải được từ điển nối từ: {e:#}"),
@@ -55,8 +95,9 @@ async fn load(http: &reqwest::Client) -> Result<Dictionary> {
     let vietnamese = list(http, "vi.txt", VIETNAMESE_URL, vietnamese_words).await?;
     let english = list(http, "en.txt", ENGLISH_URL, english_words).await?;
     // Read once and kept for the whole run, so the words can be `&'static str`.
-    let text: &'static str = Box::leak(format!("{vietnamese}\n{english}").into_boxed_str());
-    Ok(Dictionary::new(text.lines()))
+    let vietnamese: &'static str = Box::leak(vietnamese.into_boxed_str());
+    let english: &'static str = Box::leak(english.into_boxed_str());
+    Ok(Dictionary::new(vietnamese.lines(), english.lines()))
 }
 
 /// The saved list `name`, or else the source at `url` filtered by `filter` and saved.
@@ -89,6 +130,10 @@ async fn list(
     tokio::fs::write(&partial, &text).await?;
     tokio::fs::rename(&partial, &path).await?;
     Ok(text)
+}
+
+fn word_set(words: impl Iterator<Item = &'static str>) -> HashSet<&'static str> {
+    words.map(str::trim).filter(|w| !w.is_empty()).collect()
 }
 
 /// Lowercase NFC entries of Viet74K made only of Vietnamese syllables, with single spaces.
@@ -134,35 +179,68 @@ fn english_words(source: &str) -> Vec<String> {
 }
 
 impl Dictionary {
-    /// `words` must already be lowercase NFC, as the saved files are.
-    fn new(words: impl Iterator<Item = &'static str>) -> Self {
-        let mut set = HashSet::new();
-        let mut by_first_letter: HashMap<char, Vec<&'static str>> = HashMap::new();
-        for word in words.map(str::trim).filter(|w| !w.is_empty()) {
-            if set.insert(word)
-                && let Some(first) = word.chars().find(|c| c.is_alphabetic())
-            {
-                by_first_letter.entry(first).or_default().push(word);
+    /// The words must already be lowercase NFC, as the saved files are.
+    fn new(
+        vietnamese: impl Iterator<Item = &'static str>,
+        english: impl Iterator<Item = &'static str>,
+    ) -> Self {
+        let vietnamese = word_set(vietnamese);
+        let english = word_set(english);
+
+        let mut replies: HashMap<Language, HashMap<&'static str, Vec<&'static str>>> =
+            HashMap::new();
+        let candidates = vietnamese
+            .iter()
+            // The bot answers with two-syllable words, the classic "nối từ" kind.
+            .filter(|w| w.split(' ').count() == 2)
+            .map(|w| (Language::Vietnamese, *w))
+            .chain(english.iter().map(|w| (Language::English, *w)));
+        for (language, word) in candidates {
+            if language.playable(word) {
+                let by_head = replies.entry(language).or_default();
+                by_head.entry(language.head(word)).or_default().push(word);
             }
         }
+        for list in replies.values_mut().flat_map(HashMap::values_mut) {
+            list.sort_unstable();
+        }
         Self {
-            words: set,
-            by_first_letter,
+            vietnamese,
+            english,
+            replies,
         }
     }
 
-    /// Whether `word` (lowercase NFC, single spaces) is a Vietnamese or English word.
-    pub fn contains(&self, word: &str) -> bool {
-        self.words.contains(word)
+    /// Whether `word` (lowercase NFC, single spaces) is in the `language` list.
+    pub fn has(&self, language: Language, word: &str) -> bool {
+        match language {
+            Language::Vietnamese => self.vietnamese.contains(word),
+            Language::English => self.english.contains(word),
+        }
     }
 
-    /// A random word starting with `first` that `skip` does not reject, if there is one.
-    pub fn random_starting_with(
+    /// The language a game opened with `word` is played in, or `None` if it is in neither
+    /// list. A word with spaces or Vietnamese letters is Vietnamese; a plain a–z word in
+    /// both lists ("album") is English.
+    pub fn language_of(&self, word: &str) -> Option<Language> {
+        let plain = word.chars().all(|c| c.is_ascii_lowercase());
+        match (self.vietnamese.contains(word), self.english.contains(word)) {
+            (true, true) if plain => Some(Language::English),
+            (true, _) => Some(Language::Vietnamese),
+            (false, true) => Some(Language::English),
+            (false, false) => None,
+        }
+    }
+
+    /// A random `language` word that follows `previous` (see `Language::tail`) and that
+    /// `skip` does not reject, if there is one.
+    pub fn reply(
         &self,
-        first: char,
+        language: Language,
+        previous: &str,
         skip: impl Fn(&str) -> bool,
     ) -> Option<&'static str> {
-        let candidates = self.by_first_letter.get(&first)?;
+        let candidates = self.replies.get(&language)?.get(language.tail(previous))?;
         let start = crate::tts::random_below(candidates.len());
         // Walk from a random point so every word can come up, while skipping used ones.
         (0..candidates.len())
@@ -194,21 +272,61 @@ mod tests {
         assert_eq!(english_words(source), ["apple", "apples", "cat"]);
     }
 
+    const VI: Language = Language::Vietnamese;
+    const EN: Language = Language::English;
+
+    fn sample() -> Dictionary {
+        Dictionary::new(
+            [
+                "cá mập",
+                "mập mạp",
+                "mập mờ",
+                "mấp máy",
+                "phở bò",
+                "mập",
+                "album",
+                "to như cỗ giỗ",
+            ]
+            .into_iter(),
+            ["pebble", "album", "egg", "a"].into_iter(),
+        )
+    }
+
     #[test]
-    fn picks_a_word_with_the_right_first_letter_and_skips_used_ones() {
-        let dictionary = Dictionary::new(["hoa", "học", "apple"].into_iter());
-        assert!(dictionary.contains("học"));
-        assert!(!dictionary.contains("Apple"));
+    fn chains_vietnamese_by_syllable_and_english_by_letter() {
+        assert_eq!(VI.tail("cá mập"), "mập");
+        assert_eq!(VI.head("mập mạp"), "mập");
+        assert_eq!(EN.tail("pebble"), "e");
+        assert_eq!(EN.head("egg"), "e");
+        assert!(VI.playable("cá mập") && !VI.playable("mập"));
+        assert!(EN.playable("egg") && !EN.playable("a"));
+    }
+
+    #[test]
+    fn tells_the_language_of_an_opening_word() {
+        let dictionary = sample();
+        assert_eq!(dictionary.language_of("cá mập"), Some(VI));
+        assert_eq!(dictionary.language_of("pebble"), Some(EN));
+        assert_eq!(dictionary.language_of("album"), Some(EN));
+        assert_eq!(dictionary.language_of("Pebble"), None);
+        assert!(dictionary.has(VI, "album") && dictionary.has(EN, "album"));
+        assert!(!dictionary.has(VI, "pebble"));
+    }
+
+    #[test]
+    fn answers_with_a_two_syllable_word_starting_with_the_last_syllable() {
+        let dictionary = sample();
+        // "cá mập" → "mập mạp" or "mập mờ", never "mấp máy" (other tone) or "pebble".
+        let reply = dictionary.reply(VI, "cá mập", |_| false).unwrap();
+        assert!(["mập mạp", "mập mờ"].contains(&reply), "{reply}");
         assert_eq!(
-            dictionary.random_starting_with('a', |_| false),
-            Some("apple")
+            dictionary.reply(VI, "cá mập", |w| w == "mập mạp"),
+            Some("mập mờ")
         );
-        assert_eq!(
-            dictionary.random_starting_with('h', |w| w == "hoa"),
-            Some("học")
-        );
-        assert_eq!(dictionary.random_starting_with('h', |_| true), None);
-        assert_eq!(dictionary.random_starting_with('z', |_| false), None);
+        assert_eq!(dictionary.reply(VI, "cá mập", |_| true), None);
+        // Only two-syllable answers: nothing starts with "to" except a long idiom.
+        assert_eq!(dictionary.reply(VI, "con to", |_| false), None);
+        assert_eq!(dictionary.reply(EN, "pebble", |_| false), Some("egg"));
     }
 
     /// Downloads the real lists into `data/dict/` (network): `cargo test -- --ignored dictionary`.
@@ -216,9 +334,20 @@ mod tests {
     #[ignore]
     async fn downloads_and_loads_the_real_lists() {
         let dictionary = load(&reqwest::Client::new()).await.unwrap();
-        for word in ["bánh mì", "học sinh", "nhà", "apple", "house"] {
-            assert!(dictionary.contains(word), "{word}");
+        for word in ["bánh mì", "học sinh", "nhà", "cá mập"] {
+            assert_eq!(
+                dictionary.language_of(word),
+                Some(Language::Vietnamese),
+                "{word}"
+            );
         }
-        assert!(dictionary.words.len() > 100_000);
+        for word in ["apple", "house", "pebble"] {
+            assert_eq!(
+                dictionary.language_of(word),
+                Some(Language::English),
+                "{word}"
+            );
+        }
+        assert!(dictionary.vietnamese.len() + dictionary.english.len() > 100_000);
     }
 }
