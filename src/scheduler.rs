@@ -43,6 +43,7 @@ pub fn spawn_all(http: Arc<Http>, data: &Data) {
         s.http.clone(),
         s.db.clone(),
         data.cfg.health_services.clone(),
+        data.cfg.health_backup.clone(),
     ));
     tokio::spawn(crate::movies::run(
         s.http.clone(),
@@ -135,7 +136,11 @@ async fn due_reminders(s: &Shared, now: DateTime<Utc>) -> anyhow::Result<()> {
     for (id, user, channel, text, speak) in rows {
         // Read aloud on the laptop: the owner's reminders only (checked again here).
         if speak && crate::routines::can_speak(&s.cfg, user as u64) {
-            let (cfg, client, line) = (s.cfg.clone(), s.client.clone(), crate::routines::spoken(&text));
+            let (cfg, client, line) = (
+                s.cfg.clone(),
+                s.client.clone(),
+                crate::routines::spoken(&text),
+            );
             tokio::spawn(async move {
                 if let Err(e) =
                     crate::speaker::announce(&cfg, &client, &line.text, Some(line.gender)).await

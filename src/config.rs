@@ -2,6 +2,15 @@ use anyhow::{Context as _, Result};
 use chrono::NaiveTime;
 use chrono_tz::Tz;
 
+/// A backup folder the health monitor checks: the newest file ending in `suffix` must be
+/// younger than `max_age`.
+#[derive(Debug, Clone)]
+pub struct BackupWatch {
+    pub dir: std::path::PathBuf,
+    pub suffix: String,
+    pub max_age: std::time::Duration,
+}
+
 /// All runtime settings, read from environment variables (or `.env`).
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -42,6 +51,8 @@ pub struct Config {
 
     /// User services whose stop should raise a health alert (HEALTH_SERVICES, comma separated).
     pub health_services: Vec<String>,
+    /// Folder of nightly backup archives to watch (HEALTH_BACKUP_DIR); off when unset.
+    pub health_backup: Option<BackupWatch>,
 
     /// Jellyfin server the bot watches for new movies (JELLYFIN_URL).
     pub jellyfin_url: String,
@@ -126,6 +137,16 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
+            health_backup: match opt("HEALTH_BACKUP_DIR") {
+                None => None,
+                Some(dir) => Some(BackupWatch {
+                    dir: dir.into(),
+                    suffix: opt("HEALTH_BACKUP_SUFFIX").unwrap_or_else(|| ".tar.zst".into()),
+                    max_age: std::time::Duration::from_secs(
+                        opt_parse::<u64>("HEALTH_BACKUP_MAX_AGE_HOURS")?.unwrap_or(26) * 3600,
+                    ),
+                }),
+            },
             jellyfin_url: opt("JELLYFIN_URL")
                 .unwrap_or_else(|| "http://127.0.0.1:8096".into())
                 .trim_end_matches('/')

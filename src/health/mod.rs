@@ -35,7 +35,10 @@ async fn health(_ctx: Context<'_>) -> Result<(), Error> {
 async fn status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     let data = ctx.data();
-    let snap = probe::snapshot_now(&data.cfg.health_services, Duration::from_millis(700)).await;
+    let mut snap = probe::snapshot_now(&data.cfg.health_services, Duration::from_millis(700)).await;
+    if let Some(w) = &data.cfg.health_backup {
+        snap.backup = Some(probe::backup(w).await);
+    }
     let cfg = guild_config(ctx).await?;
     let threshold = cfg.as_ref().map_or(95, |c| c.threshold) as f32;
     let problems = monitor::problems(&snap, threshold, &Default::default());
@@ -108,6 +111,9 @@ async fn status(ctx: Context<'_>) -> Result<(), Error> {
         services_field(&snap, &data.cfg.health_services),
         false,
     );
+    if let Some(b) = &snap.backup {
+        e = e.field("Sao lưu", backup_field(b), false);
+    }
 
     let alerts = match &cfg {
         Some(c) => format!(
@@ -178,6 +184,7 @@ async fn setup(
              • CPU (liên tục 3 phút), RAM, swap, ổ đĩa hoặc VRAM ≥ **{}%**\n\
              • CPU ≥ {CPU_TEMP_LIMIT:.0}°C hoặc GPU ≥ {GPU_TEMP_LIMIT:.0}°C\n\
              • có dịch vụ systemd bị lỗi / ngừng chạy\n\
+             • bản sao lưu hằng đêm bị thiếu hoặc quá cũ (nếu đặt HEALTH_BACKUP_DIR)\n\
              • mất điện (nếu máy có pin) và khi server vừa bật lại\n\
              Còn lỗi thì cứ 2 giờ nhắc lại, hết lỗi sẽ báo ✅.",
             cfg.threshold
@@ -322,6 +329,18 @@ fn services_field(s: &Snapshot, watched: &[String]) -> String {
         "✅ Không có dịch vụ nào lỗi".into()
     } else {
         lines.join("\n").chars().take(1024).collect()
+    }
+}
+
+fn backup_field(b: &probe::Backup) -> String {
+    match &b.newest {
+        Ok(Some(f)) if !b.is_stale() => format!(
+            "✅ `{}` · {} · {} trước",
+            f.name,
+            fmt_bytes(f.size),
+            fmt_duration(f.age)
+        ),
+        _ => monitor::backup_problem(b),
     }
 }
 

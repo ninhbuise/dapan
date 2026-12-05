@@ -169,7 +169,29 @@ pub fn problems(s: &Snapshot, threshold: f32, active: &HashSet<String>) -> Vec<P
             text: format!("⛔ Dịch vụ `{name}` không chạy ({state})"),
         });
     }
+    if let Some(b) = s.backup.as_ref().filter(|b| b.is_stale()) {
+        out.push(Problem {
+            key: "backup".into(),
+            text: backup_problem(b),
+        });
+    }
     out
+}
+
+/// Why the backup counts as stale, e.g. "🗄️ Bản sao lưu mới nhất đã cũ 2 ngày 3 giờ".
+pub fn backup_problem(b: &probe::Backup) -> String {
+    match &b.newest {
+        Err(e) => format!(
+            "🗄️ Không đọc được thư mục sao lưu `{}` (ổ backup chưa gắn?): {e}",
+            b.dir
+        ),
+        Ok(None) => format!("🗄️ Chưa có bản sao lưu nào trong `{}`", b.dir),
+        Ok(Some(f)) => format!(
+            "🗄️ Bản sao lưu mới nhất đã cũ **{}** (`{}`)",
+            fmt_duration(f.age),
+            f.name
+        ),
+    }
 }
 
 struct Ongoing {
@@ -178,7 +200,12 @@ struct Ongoing {
     last_ping: Instant,
 }
 
-pub async fn run(http: Arc<Http>, db: SqlitePool, services: Vec<String>) {
+pub async fn run(
+    http: Arc<Http>,
+    db: SqlitePool,
+    services: Vec<String>,
+    backup: Option<crate::config::BackupWatch>,
+) {
     if !cfg!(target_os = "linux") {
         tracing::info!("health monitor: chỉ chạy trên Linux, bỏ qua");
         return;
@@ -218,6 +245,9 @@ pub async fn run(http: Arc<Http>, db: SqlitePool, services: Vec<String>) {
         }
 
         let mut snap = probe::snapshot(&services).await;
+        if let Some(w) = &backup {
+            snap.backup = Some(probe::backup(w).await);
+        }
         // Report the lowest of the last few minutes: high only if it stayed high.
         snap.cpu_pct = (cpu_samples.len() == CPU_WINDOW)
             .then(|| cpu_samples.iter().copied().fold(f32::MAX, f32::min));
@@ -414,6 +444,33 @@ mod tests {
         assert_eq!(
             keys(&p),
             ["on_battery", "battery_low", "unit:dapan-tts.service (user)"]
+        );
+    }
+
+    #[test]
+    fn stale_or_missing_backup_is_a_problem() {
+        let backup = |newest| Snapshot {
+            backup: Some(probe::Backup {
+                dir: "/mnt/data/linux-backups".into(),
+                max_age: Duration::from_secs(26 * 3600),
+                newest,
+            }),
+            ..Default::default()
+        };
+        let file = |hours: u64| {
+            Ok(Some(probe::BackupFile {
+                name: "x.tar.zst".into(),
+                age: Duration::from_secs(hours * 3600),
+                size: 1,
+            }))
+        };
+        let none = HashSet::new();
+        assert!(problems(&backup(file(10)), 95.0, &none).is_empty());
+        assert_eq!(keys(&problems(&backup(file(30)), 95.0, &none)), ["backup"]);
+        assert_eq!(keys(&problems(&backup(Ok(None)), 95.0, &none)), ["backup"]);
+        assert_eq!(
+            keys(&problems(&backup(Err("not found".into())), 95.0, &none)),
+            ["backup"]
         );
     }
 

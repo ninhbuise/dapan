@@ -23,6 +23,74 @@ pub struct Snapshot {
     pub failed_units: Vec<String>,
     /// Watched user services (HEALTH_SERVICES) that are not active: (name, state).
     pub down_services: Vec<(String, String)>,
+    /// Newest nightly backup, when HEALTH_BACKUP_DIR is set.
+    pub backup: Option<Backup>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Backup {
+    pub dir: String,
+    pub max_age: Duration,
+    /// `Ok(None)`: the folder has no archive. `Err`: the folder can't be read (disk not mounted?).
+    pub newest: Result<Option<BackupFile>, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackupFile {
+    pub name: String,
+    pub age: Duration,
+    pub size: u64,
+}
+
+impl Backup {
+    /// True when the newest archive is missing or too old.
+    pub fn is_stale(&self) -> bool {
+        !matches!(&self.newest, Ok(Some(f)) if f.age <= self.max_age)
+    }
+}
+
+/// Reads the backup folder (off the async threads: a sleeping USB/NTFS disk can be slow).
+pub async fn backup(w: &crate::config::BackupWatch) -> Backup {
+    let dir = w.dir.clone();
+    let suffix = w.suffix.clone();
+    let newest = tokio::task::spawn_blocking(move || {
+        let now = std::time::SystemTime::now();
+        let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+        let files = entries.filter_map(|e| {
+            let e = e.ok()?;
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let age = now
+                .duration_since(meta.modified().ok()?)
+                .unwrap_or_default();
+            Some((
+                e.file_name().to_string_lossy().into_owned(),
+                age,
+                meta.len(),
+            ))
+        });
+        Ok(newest_backup(files, &suffix))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    Backup {
+        dir: w.dir.display().to_string(),
+        max_age: w.max_age,
+        newest,
+    }
+}
+
+/// The youngest non-empty file ending in `suffix` (half-written `.partial` files don't match).
+fn newest_backup(
+    files: impl Iterator<Item = (String, Duration, u64)>,
+    suffix: &str,
+) -> Option<BackupFile> {
+    files
+        .filter(|(name, _, size)| name.ends_with(suffix) && *size > 0)
+        .min_by_key(|(_, age, _)| *age)
+        .map(|(name, age, size)| BackupFile { name, age, size })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -116,6 +184,7 @@ pub async fn snapshot(services: &[String]) -> Snapshot {
         uptime: uptime(),
         failed_units,
         down_services,
+        backup: None,
     }
 }
 
@@ -339,6 +408,21 @@ async fn gpu() -> Option<Gpu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_backup_skips_partial_empty_and_other_files() {
+        let h = |n: u64| Duration::from_secs(n * 3600);
+        let files = vec![
+            ("a-root-1.tar.zst".to_string(), h(30), 10),
+            ("a-root-2.tar.zst".to_string(), h(5), 10),
+            ("a-root-3.tar.zst.partial".to_string(), h(1), 10),
+            ("empty.tar.zst".to_string(), h(0), 0),
+            ("a-fstab-2.txt".to_string(), h(0), 10),
+        ];
+        let f = newest_backup(files.into_iter(), ".tar.zst").unwrap();
+        assert_eq!(f.name, "a-root-2.tar.zst");
+        assert!(newest_backup(std::iter::empty(), ".tar.zst").is_none());
+    }
 
     #[test]
     fn cpu_percent_from_proc_stat() {
