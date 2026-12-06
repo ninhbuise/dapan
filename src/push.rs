@@ -1,0 +1,304 @@
+//! Local push endpoint: other programs on this machine ask Dapan to post an alert.
+//!
+//! `POST /push` on `PUSH_LISTEN` (default `127.0.0.1:7690`, loopback only; `off` disables it)
+//! with a JSON body:
+//!
+//! ```json
+//! {"title": "🚨 Person in the yard", "message": "Outdoor camera · 02:13",
+//!  "channel_id": "123…", "image_url": "http://127.0.0.1:5000/api/…/snapshot.jpg",
+//!  "url": "https://cctv.example/review"}
+//! ```
+//!
+//! Only `title` is required. Without `channel_id` the alert goes where Dapan's other
+//! notifications go (`NOTIFY_CHANNEL_ID` and/or a DM to `OWNER_USER_ID`). `image_url` must be
+//! on this machine (127.0.0.1/localhost): Dapan downloads it and attaches it. The cameras page
+//! (~/apps/cctv, sync/alerts.py) uses this for its alert rules.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use poise::serenity_prelude::{
+    ChannelId, CreateAttachment, CreateEmbed, CreateEmbedFooter, CreateMessage, Http, Timestamp,
+    UserId,
+};
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::config::Config;
+
+/// Red, so camera alerts stand out from the bot's pink embeds.
+const ALERT_RED: u32 = 0xFF4D5E;
+const MAX_HEADER: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+const MAX_IMAGE: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+pub struct Push {
+    title: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default, deserialize_with = "id_from_str_or_num")]
+    channel_id: Option<u64>,
+    #[serde(default)]
+    image_url: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// Discord ids don't fit in a JS number, so accept them as strings too.
+fn id_from_str_or_num<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Num(u64),
+        Str(String),
+    }
+    match Option::<Id>::deserialize(d)? {
+        None => Ok(None),
+        Some(Id::Num(n)) => Ok(Some(n)),
+        Some(Id::Str(s)) if s.trim().is_empty() => Ok(None),
+        Some(Id::Str(s)) => s.trim().parse().map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
+pub async fn run(http: Arc<Http>, cfg: Arc<Config>, client: reqwest::Client) {
+    let Some(addr) = cfg.push_listen else {
+        return;
+    };
+    if !addr.ip().is_loopback() {
+        tracing::error!("PUSH_LISTEN must be a loopback address (127.0.0.1:…), got {addr}");
+        return;
+    }
+    let listener = match TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!("push endpoint: cannot listen on {addr}: {e}");
+            return;
+        }
+    };
+    tracing::info!("push endpoint on http://{addr}/push");
+    loop {
+        let Ok((stream, peer)) = listener.accept().await else {
+            continue;
+        };
+        let (http, cfg, client) = (http.clone(), cfg.clone(), client.clone());
+        tokio::spawn(async move {
+            let res = tokio::time::timeout(
+                Duration::from_secs(30),
+                handle(stream, peer, &http, &cfg, &client),
+            )
+            .await;
+            if res.is_err() {
+                tracing::warn!("push from {peer}: timed out");
+            }
+        });
+    }
+}
+
+async fn handle(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    http: &Http,
+    cfg: &Config,
+    client: &reqwest::Client,
+) {
+    let (code, body) = match read_request(&mut stream).await {
+        Ok(push) => match deliver(http, cfg, client, push).await {
+            Ok(()) => (200, r#"{"ok":true}"#.to_string()),
+            Err(e) => {
+                tracing::warn!("push from {peer}: {e:#}");
+                (
+                    502,
+                    serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+                )
+            }
+        },
+        Err((code, e)) => (code, serde_json::json!({ "error": e }).to_string()),
+    };
+    let reason = match code {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        _ => "Bad Gateway",
+    };
+    let resp = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Reads one HTTP/1.1 request and parses its JSON body. Errors are (status, message).
+async fn read_request(stream: &mut TcpStream) -> Result<Push, (u16, String)> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| (400, e.to_string()))?;
+        if n == 0 {
+            return Err((400, "connection closed".into()));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        if buf.len() > MAX_HEADER {
+            return Err((413, "headers too large".into()));
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut lines = head.lines();
+    let mut start = lines.next().unwrap_or_default().split_whitespace();
+    let (method, path) = (start.next().unwrap_or(""), start.next().unwrap_or(""));
+    if path.split('?').next() != Some("/push") {
+        return Err((404, "not found: use POST /push".into()));
+    }
+    if method != "POST" {
+        return Err((405, "use POST".into()));
+    }
+    let len: usize = lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse().ok())
+        .ok_or((400, "Content-Length is required".to_string()))?;
+    if len > MAX_BODY {
+        return Err((413, "body too large".into()));
+    }
+    let mut body = buf[head_end..].to_vec();
+    while body.len() < len {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| (400, e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(len);
+    let push: Push = serde_json::from_slice(&body).map_err(|e| (400, format!("bad JSON: {e}")))?;
+    if push.title.trim().is_empty() {
+        return Err((400, "title is required".into()));
+    }
+    Ok(push)
+}
+
+/// Downloads a picture from this machine (never from elsewhere: the endpoint is open to every
+/// local program, so it must not become a way to make Dapan fetch arbitrary URLs).
+async fn fetch_local_image(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    let parsed = reqwest::Url::parse(url).context("image_url is not a URL")?;
+    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if parsed.scheme() != "http" || !local {
+        bail!("image_url must be http://127.0.0.1/… or http://localhost/…");
+    }
+    let resp = client
+        .get(parsed)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = resp.bytes().await?;
+    if bytes.len() > MAX_IMAGE {
+        bail!("image is larger than {MAX_IMAGE} bytes");
+    }
+    Ok(bytes.to_vec())
+}
+
+async fn deliver(http: &Http, cfg: &Config, client: &reqwest::Client, p: Push) -> Result<()> {
+    let image = match p.image_url.as_deref() {
+        Some(u) if !u.is_empty() => match fetch_local_image(client, u).await {
+            Ok(b) => Some(b),
+            Err(e) => {
+                // Still send the alert: the text matters more than the picture.
+                tracing::warn!("push: no picture ({e:#})");
+                None
+            }
+        },
+        _ => None,
+    };
+    let mut embed = CreateEmbed::new()
+        .title(p.title.chars().take(256).collect::<String>())
+        .description(p.message.chars().take(4000).collect::<String>())
+        .color(ALERT_RED)
+        .timestamp(Timestamp::now())
+        .footer(CreateEmbedFooter::new("📹 Home Cameras"));
+    if let Some(u) = p
+        .url
+        .as_deref()
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+    {
+        embed = embed.url(u);
+    }
+    if image.is_some() {
+        embed = embed.image("attachment://snapshot.jpg");
+    }
+    let message = || {
+        let mut m = CreateMessage::new().embed(embed.clone());
+        if let Some(b) = &image {
+            m = m.add_file(CreateAttachment::bytes(b.clone(), "snapshot.jpg"));
+        }
+        m
+    };
+
+    let mut targets = 0;
+    if let Some(ch) = p.channel_id {
+        ChannelId::new(ch)
+            .send_message(http, message())
+            .await
+            .with_context(|| format!("cannot post in channel {ch} (is Dapan in it?)"))?;
+        return Ok(());
+    }
+    if let Some(ch) = cfg.notify_channel_id {
+        ChannelId::new(ch).send_message(http, message()).await?;
+        targets += 1;
+    }
+    if let Some(uid) = cfg.owner_user_id {
+        let dm = UserId::new(uid).create_dm_channel(http).await?;
+        dm.send_message(http, message()).await?;
+        targets += 1;
+    }
+    if targets == 0 {
+        bail!("no channel_id given and neither NOTIFY_CHANNEL_ID nor OWNER_USER_ID is set");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_id_as_string_or_number() {
+        let p: Push = serde_json::from_str(r#"{"title":"t","channel_id":"123"}"#).unwrap();
+        assert_eq!(p.channel_id, Some(123));
+        let p: Push = serde_json::from_str(r#"{"title":"t","channel_id":456}"#).unwrap();
+        assert_eq!(p.channel_id, Some(456));
+        let p: Push = serde_json::from_str(r#"{"title":"t","channel_id":""}"#).unwrap();
+        assert_eq!(p.channel_id, None);
+        let p: Push = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+        assert_eq!(p.channel_id, None);
+    }
+
+    #[tokio::test]
+    async fn only_local_images() {
+        let c = reqwest::Client::new();
+        for bad in [
+            "https://example.com/a.jpg",
+            "http://10.0.0.1/a.jpg",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                fetch_local_image(&c, bad).await.is_err(),
+                "{bad} should be refused"
+            );
+        }
+    }
+}

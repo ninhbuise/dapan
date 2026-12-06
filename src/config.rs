@@ -76,6 +76,9 @@ pub struct Config {
     pub routine_hours: Option<crate::routines::Window>,
 
     pub database_path: String,
+
+    /// Local push endpoint for other programs (camera alerts); None = off. See push.rs.
+    pub push_listen: Option<std::net::SocketAddr>,
 }
 
 fn opt(key: &str) -> Option<String> {
@@ -177,6 +180,14 @@ impl Config {
             )
             .context("ROUTINE_HOURS")?,
             database_path: opt("DATABASE_PATH").unwrap_or_else(|| "data/dapan.db".into()),
+            push_listen: match opt("PUSH_LISTEN").as_deref() {
+                Some("off") => None,
+                Some(v) => Some(
+                    v.parse()
+                        .map_err(|e| anyhow::anyhow!("invalid PUSH_LISTEN {v}: {e}"))?,
+                ),
+                None => Some(([127, 0, 0, 1], 7690).into()),
+            },
         })
     }
 }

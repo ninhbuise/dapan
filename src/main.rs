@@ -9,6 +9,7 @@ mod health;
 mod movies;
 mod music;
 mod notify;
+mod push;
 mod routines;
 mod scheduler;
 mod speaker;

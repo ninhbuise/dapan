@@ -1,6 +1,7 @@
 //! Background jobs: reminders, repeating routines, calendar notifications, morning brief, weather alerts,
 //! daily forecasts per server (/weather-daily),
-//! iCal refresh, new-movie announcements and idle voice disconnect.
+//! iCal refresh, new-movie announcements, idle voice disconnect and the local push endpoint
+//! (camera alerts, see push.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -50,6 +51,11 @@ pub fn spawn_all(http: Arc<Http>, data: &Data) {
         s.cfg.clone(),
         s.client.clone(),
         s.db.clone(),
+    ));
+    tokio::spawn(crate::push::run(
+        s.http.clone(),
+        s.cfg.clone(),
+        s.client.clone(),
     ));
     tokio::spawn(ical_refresher(s.clone()));
     tokio::spawn(clock(s.clone()));
