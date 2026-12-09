@@ -200,7 +200,7 @@ async fn main() -> anyhow::Result<()> {
                         );
                     }
                 }
-                scheduler::spawn_all(ctx.http.clone(), &data);
+                scheduler::spawn_all(ctx.http.clone(), ctx.cache.clone(), &data);
                 Ok(data)
             })
         })

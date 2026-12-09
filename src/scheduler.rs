@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
-use poise::serenity_prelude::{ChannelId, CreateEmbed, CreateMessage, GuildId, Http};
+use poise::serenity_prelude::{Cache, ChannelId, CreateEmbed, CreateMessage, GuildId, Http};
 use songbird::Songbird;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -22,23 +22,27 @@ use crate::weather;
 #[derive(Clone)]
 struct Shared {
     http: Arc<Http>,
+    cache: Arc<Cache>,
     cfg: Arc<Config>,
     client: reqwest::Client,
     db: SqlitePool,
     calendar: Arc<RwLock<Vec<Occurrence>>>,
     songbird: Arc<Songbird>,
     last_activity: Arc<StdMutex<HashMap<GuildId, Instant>>>,
+    music: crate::music::auto::MusicState,
 }
 
-pub fn spawn_all(http: Arc<Http>, data: &Data) {
+pub fn spawn_all(http: Arc<Http>, cache: Arc<Cache>, data: &Data) {
     let s = Shared {
         http,
+        cache,
         cfg: data.cfg.clone(),
         client: data.http.clone(),
         db: data.db.clone(),
         calendar: data.calendar.clone(),
         songbird: data.songbird.clone(),
         last_activity: data.last_activity.clone(),
+        music: data.music.clone(),
     };
     tokio::spawn(crate::health::monitor::run(
         s.http.clone(),
@@ -273,35 +277,81 @@ async fn weather_alerts(
     }
 }
 
-/// Leaves voice after 5 minutes with an empty queue and no speech.
+/// Leaves voice after 5 minutes with an empty queue and no speech, or after 5 minutes
+/// with nobody (except bots) left in the voice channel, even if music is still playing.
 async fn idle_disconnect(s: Shared) {
     const IDLE: Duration = Duration::from_secs(300);
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    const ALONE: Duration = Duration::from_secs(300);
+    let mut alone_since: HashMap<GuildId, Instant> = HashMap::new();
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
-        let guilds: Vec<(GuildId, Instant)> = s
-            .last_activity
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(g, t)| (*g, *t))
-            .collect();
-        for (guild, last) in guilds {
-            let Some(call) = s.songbird.get(guild) else {
-                s.last_activity.lock().unwrap().remove(&guild);
+        let calls: Vec<_> = s.songbird.iter().collect();
+        let live: HashSet<GuildId> = calls.iter().map(|(g, _)| GuildId::new(g.0.get())).collect();
+        alone_since.retain(|g, _| live.contains(g));
+        s.last_activity.lock().unwrap().retain(|g, _| live.contains(g));
+
+        for (gid, call) in calls {
+            let guild = GuildId::new(gid.0.get());
+            let (channel, empty) = {
+                let c = call.lock().await;
+                (c.current_channel(), c.queue().is_empty())
+            };
+            let Some(channel) = channel else {
                 continue;
             };
-            let empty = call.lock().await.queue().is_empty();
-            if !empty {
-                s.last_activity
-                    .lock()
-                    .unwrap()
-                    .insert(guild, Instant::now());
-            } else if last.elapsed() > IDLE {
-                tracing::info!("leaving idle voice in guild {guild}");
+            let channel = ChannelId::new(channel.0.get());
+
+            // Nobody left listening: count only humans in the bot's channel.
+            let alone = !has_listeners(&s.cache, guild, channel);
+            let mut leave = None;
+            if alone {
+                let since = *alone_since.entry(guild).or_insert_with(Instant::now);
+                if since.elapsed() >= ALONE {
+                    leave = Some("nobody left in voice");
+                }
+            } else {
+                alone_since.remove(&guild);
+            }
+
+            if leave.is_none() {
+                let mut acts = s.last_activity.lock().unwrap();
+                if !empty {
+                    acts.insert(guild, Instant::now());
+                } else if acts.entry(guild).or_insert_with(Instant::now).elapsed() > IDLE {
+                    leave = Some("idle");
+                }
+            }
+
+            if let Some(why) = leave {
+                tracing::info!("leaving voice in guild {guild}: {why}");
+                if let Some(g) = s.music.lock().unwrap().get_mut(&guild) {
+                    g.stopped = true;
+                    g.loop_mode = crate::music::auto::LoopMode::Off;
+                }
+                call.lock().await.queue().stop();
                 let _ = s.songbird.remove(guild).await;
                 s.last_activity.lock().unwrap().remove(&guild);
+                alone_since.remove(&guild);
             }
         }
     }
+}
+
+/// Whether a non-bot user is in `channel`, from the gateway cache. Unknown users count as people.
+fn has_listeners(cache: &Cache, guild: GuildId, channel: ChannelId) -> bool {
+    let me = cache.current_user().id;
+    let Some(g) = cache.guild(guild) else {
+        return true; // no cache data: don't leave on a guess
+    };
+    g.voice_states.values().any(|vs| {
+        vs.channel_id == Some(channel)
+            && vs.user_id != me
+            && !vs
+                .member
+                .as_ref()
+                .map(|m| m.user.bot)
+                .or_else(|| g.members.get(&vs.user_id).map(|m| m.user.bot))
+                .unwrap_or(false)
+    })
 }
