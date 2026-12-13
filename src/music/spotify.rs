@@ -12,6 +12,8 @@ use super::resolve::SpotifyKind;
 
 #[derive(Debug, Clone)]
 pub struct SpotifyTrack {
+    /// The Spotify track id, when the API gave one.
+    pub id: Option<String>,
     pub title: String,
     pub artist: String,
     pub duration: Option<Duration>,
@@ -46,6 +48,8 @@ struct Artist {
 
 #[derive(Deserialize)]
 struct Track {
+    #[serde(default)]
+    id: Option<String>,
     name: String,
     #[serde(default)]
     artists: Vec<Artist>,
@@ -75,6 +79,7 @@ const MAX_TRACKS: usize = 100;
 impl From<Track> for SpotifyTrack {
     fn from(t: Track) -> Self {
         SpotifyTrack {
+            id: t.id,
             title: t.name,
             artist: t
                 .artists
@@ -148,10 +153,31 @@ impl Spotify {
             .json()
             .await?;
         Ok(SpotifyTrack {
+            id: Some(id.to_string()),
             title: o.title,
             artist: String::new(),
             duration: None,
         })
+    }
+
+    /// Songs matching free text, best first.
+    pub async fn search(&self, q: &str, limit: u32) -> Result<Vec<SpotifyTrack>> {
+        #[derive(Deserialize)]
+        struct Resp {
+            tracks: Page<Track>,
+        }
+        let token = self.token().await?;
+        let r: Resp = self
+            .http
+            .get("https://api.spotify.com/v1/search")
+            .query(&[("q", q), ("type", "track"), ("limit", &limit.to_string())])
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(r.tracks.items.into_iter().map(Into::into).collect())
     }
 
     pub async fn tracks(&self, kind: SpotifyKind, id: &str) -> Result<Vec<SpotifyTrack>> {

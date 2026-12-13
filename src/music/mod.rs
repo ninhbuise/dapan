@@ -169,7 +169,7 @@ async fn play(
 ) -> Result<(), Error> {
     ctx.defer().await?;
     let data = ctx.data();
-    // the owner, not in voice, and Dapan isn't in a call here: play on the home speaker (library songs)
+    // the owner, not in voice, and Dapan is not in a call here: play on the home speaker (library, else Spotify)
     if let Some(guild) = ctx.guild_id()
         && crate::library::wants_speaker(data, ctx.author().id)
         && user_voice_channel(ctx.serenity_context(), guild, ctx.author().id).is_none()

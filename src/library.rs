@@ -93,7 +93,13 @@ async fn get<T: for<'de> Deserialize<'de>>(data: &Data, path: &str) -> Result<T>
     if !r.status().is_success() {
         bail!("the music library returned {}", r.status());
     }
-    Ok(r.json().await?)
+    // an empty list may come back as null
+    let v: Value = r.json().await?;
+    Ok(serde_json::from_value(if v.is_null() {
+        json!([])
+    } else {
+        v
+    })?)
 }
 
 async fn control(data: &Data, body: Value) -> Result<State> {
@@ -141,6 +147,47 @@ fn dur(s: f64) -> String {
 
 /// Suggestions: albums ("💿 …", value a:<id>) then songs (value t:<id>). Empty for anyone but the owner.
 async fn suggest(ctx: Context<'_>, partial: &str) -> serenity::CreateAutocompleteResponse {
+    serenity::CreateAutocompleteResponse::new().set_choices(library_choices(ctx, partial).await)
+}
+
+/// /speaker play: the library's matches, then Spotify's (value sp:<id>), so a song that isn't
+/// in the library can still be picked. Empty for anyone but the owner.
+async fn suggest_any(ctx: Context<'_>, partial: &str) -> serenity::CreateAutocompleteResponse {
+    if !is_owner(ctx.data(), ctx.author().id) {
+        return serenity::CreateAutocompleteResponse::new();
+    }
+    let q = partial.trim();
+    let spotify = async {
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let search = ctx.data().spotify.search(q, 10);
+        match tokio::time::timeout(std::time::Duration::from_millis(2000), search).await {
+            Ok(Ok(v)) => v,
+            _ => Vec::new(),
+        }
+    };
+    let (mut choices, found) = tokio::join!(library_choices(ctx, partial), spotify);
+    // leave room for Spotify when the library has plenty
+    let room = 25usize.saturating_sub(found.len().min(10));
+    choices.truncate(room);
+    for t in found {
+        let Some(id) = t.id.clone() else { continue };
+        let name = if t.artist.is_empty() {
+            format!("🟢 {} · Spotify", t.title)
+        } else {
+            format!("🟢 {} – {} · Spotify", t.title, t.artist)
+        };
+        choices.push(serenity::AutocompleteChoice::new(
+            cut(&name),
+            format!("sp:{id}"),
+        ));
+    }
+    choices.truncate(25);
+    serenity::CreateAutocompleteResponse::new().set_choices(choices)
+}
+
+async fn library_choices(ctx: Context<'_>, partial: &str) -> Vec<serenity::AutocompleteChoice> {
     let mut choices = Vec::new();
     if is_owner(ctx.data(), ctx.author().id) {
         let q = urlencode(partial);
@@ -164,7 +211,7 @@ async fn suggest(ctx: Context<'_>, partial: &str) -> serenity::CreateAutocomplet
         }
     }
     choices.truncate(25);
-    serenity::CreateAutocompleteResponse::new().set_choices(choices)
+    choices
 }
 
 fn cut(s: &str) -> String {
@@ -213,10 +260,122 @@ async fn pick(data: &Data, input: &str) -> Result<(Vec<Track>, String)> {
     }
     let tracks: Vec<Track> = get(data, &format!("search?q={q}&limit=1")).await?;
     let Some(t) = tracks.into_iter().next() else {
-        bail!("Nothing in the library matches \"{input}\"");
+        bail!(
+            "\"{input}\" isn't in your music library. Join a voice channel and /play again to stream it from YouTube"
+        );
     };
     let name = format!("**{}** – {}", t.title, t.artist);
     Ok((vec![t], name))
+}
+
+/// A song from outside the library, for the speaker: yt-dlp fetches `source` (a URL or a search).
+fn stream(id: String, title: &str, artist: &str, album: &str, secs: f64, source: String) -> Value {
+    json!({ "id": id, "title": title, "artist": artist, "album": album, "duration": secs, "source": source })
+}
+
+fn spotify_stream(t: &crate::music::spotify::SpotifyTrack) -> Value {
+    let id = match &t.id {
+        Some(id) => format!("sp:{id}"),
+        None => format!("sq:{}", t.search_query()),
+    };
+    let secs = t.duration.map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    stream(
+        id,
+        &t.title,
+        &t.artist,
+        "Spotify",
+        secs,
+        format!("ytsearch1:{}", t.search_query()),
+    )
+}
+
+fn spotify_name(t: &crate::music::spotify::SpotifyTrack) -> String {
+    if t.artist.is_empty() {
+        format!("**{}** · Spotify", t.title)
+    } else {
+        format!("**{}** – {} · Spotify", t.title, t.artist)
+    }
+}
+
+/// For the speaker: the library first (like `pick`), else Spotify (sp:<id> suggestions, Spotify
+/// links, or the best Spotify match for free text), else YouTube. Returns library tracks,
+/// streams for the music server, and a name to show.
+async fn pick_any(data: &Data, input: &str) -> Result<(Vec<Track>, Vec<Value>, String)> {
+    use crate::music::resolve::{Query, SpotifyKind, classify};
+    let input = input.trim();
+    if let Some(id) = input.strip_prefix("sp:") {
+        let t = data
+            .spotify
+            .tracks(SpotifyKind::Track, id)
+            .await?
+            .into_iter()
+            .next()
+            .context("Spotify doesn't know that song")?;
+        return Ok((vec![], vec![spotify_stream(&t)], spotify_name(&t)));
+    }
+    if input.contains("://") || input.starts_with("spotify:") {
+        return match classify(input) {
+            Query::Spotify(kind, id) => {
+                let list = data.spotify.tracks(kind, &id).await?;
+                let first = list.first().context("No songs in that Spotify link")?;
+                let name = if list.len() > 1 {
+                    format!(
+                        "Spotify {} · starting with {}",
+                        kind.as_str(),
+                        spotify_name(first)
+                    )
+                } else {
+                    spotify_name(first)
+                };
+                Ok((vec![], list.iter().map(spotify_stream).collect(), name))
+            }
+            Query::YoutubePlaylist(_) => {
+                bail!(
+                    "The speaker can't take YouTube playlists yet. Send one song's link or a Spotify playlist"
+                )
+            }
+            Query::Url(url) | Query::Search(url) => Ok((
+                vec![],
+                vec![stream(
+                    format!("url:{url}"),
+                    &url,
+                    "",
+                    "Link",
+                    0.0,
+                    url.clone(),
+                )],
+                format!("<{url}>"),
+            )),
+        };
+    }
+    match pick(data, input).await {
+        Ok((tracks, name)) => return Ok((tracks, vec![], name)),
+        Err(e) if input.starts_with("a:") || input.starts_with("t:") => return Err(e),
+        Err(_) => {} // not in the library
+    }
+    match data.spotify.search(input, 1).await {
+        Ok(found) if !found.is_empty() => {
+            let t = &found[0];
+            Ok((vec![], vec![spotify_stream(t)], spotify_name(t)))
+        }
+        Ok(_) => bail!("Nothing matches \"{input}\" in the library or on Spotify"),
+        Err(e) => {
+            // Spotify is down or not set up: let YouTube find it
+            tracing::info!("Spotify search failed ({e}); using YouTube for the speaker");
+            Ok((
+                vec![],
+                vec![stream(
+                    format!("yt:{input}"),
+                    input,
+                    "",
+                    "YouTube",
+                    0.0,
+                    format!("ytsearch1:{input} audio"),
+                )],
+                format!("**{input}** · YouTube"),
+            ))
+        }
+    }
 }
 
 /// Lower case, accents dropped (Vietnamese titles typed without them still match).
@@ -256,12 +415,12 @@ async fn speaker(_ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Play a song or album from the library on the home speaker
+/// Play a song or album on the home speaker (library first, else Spotify)
 #[poise::command(slash_command, rename = "play", check = "owner_only")]
 async fn sp_play(
     ctx: Context<'_>,
-    #[description = "Song or album name"]
-    #[autocomplete = "suggest"]
+    #[description = "Song or album name (not in the library: found on Spotify)"]
+    #[autocomplete = "suggest_any"]
     song: String,
     #[description = "Add to the end of the queue instead of playing now"] queue: Option<bool>,
 ) -> Result<(), Error> {
@@ -269,24 +428,20 @@ async fn sp_play(
     play_on_speaker(ctx, &song, queue.unwrap_or(false)).await
 }
 
-/// /play from the owner while nobody is in voice: the home speaker instead (library songs only).
+/// /play from the owner while nobody is in voice: the home speaker instead.
 pub fn wants_speaker(data: &Data, user: serenity::UserId) -> bool {
     is_owner(data, user) && data.cfg.music_token.is_some()
 }
 
-/// Finds `input` in the library and plays it (or adds it, `add`) on the home speaker. The reply
+/// Finds `input` (library, else Spotify) and plays it (or adds it, `add`) on the home speaker. The reply
 /// follows whatever defer the caller made.
 pub async fn play_on_speaker(ctx: Context<'_>, input: &str, add: bool) -> Result<(), Error> {
-    if input.contains("://") {
-        bail!(
-            "The home speaker plays songs from your library, not links. Join a voice channel to play YouTube / Spotify links"
-        );
-    }
-    let (tracks, name) = pick(ctx.data(), input).await?;
+    let (tracks, streams, name) = pick_any(ctx.data(), input).await?;
     let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    let count = ids.len() + streams.len();
     let st = control(
         ctx.data(),
-        json!({ "action": if add { "add" } else { "play" }, "ids": ids }),
+        json!({ "action": if add { "add" } else { "play" }, "ids": ids, "streams": streams }),
     )
     .await?;
     let title = if add {
@@ -294,12 +449,15 @@ pub async fn play_on_speaker(ctx: Context<'_>, input: &str, add: bool) -> Result
     } else {
         "🔊 Playing on the speaker"
     };
-    let extra = if tracks.len() > 1 {
-        format!(" · {} songs", tracks.len())
+    let extra = if count > 1 {
+        format!(" · {count} songs")
     } else {
         String::new()
     };
-    let fmt = tracks.first().map(badge).unwrap_or_default();
+    let fmt = match tracks.first() {
+        Some(t) => badge(t),
+        None => "Spotify → YouTube audio".to_string(),
+    };
     ctx.send(
         CreateReply::default()
             .embed(embed(
