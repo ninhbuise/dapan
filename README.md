@@ -3,6 +3,7 @@
 A cute Vietnamese Discord bot written in Rust.
 
 - 🎶 **Music**: plays YouTube links, playlists or searches, and Spotify tracks, albums and playlists (it finds each Spotify song on YouTube).
+- 💿 **Home music library** (owner only): `/speaker play` plays lossless FLAC from the server's own library (~/projects/music) on the laptop's speaker jack, with `/speaker pause · resume · next · prev · stop · volume · now`; `/flac` plays a library song or album in voice chat. `/play` from the owner while nobody is in voice (you or Dapan) plays the library match on the home speaker instead. Needs `MUSIC_TOKEN`.
 - 🗣️ **Text to speech**: reads Vietnamese in voice chat with a local AI voice on your GPU ([VieNeu-TTS](https://github.com/pnnbao97/VieNeu-TTS), free), or Microsoft's *HoaiMy* voice as a fallback. Long text is read sentence by sentence, and music volume drops while it talks.
 - 📊 **Task tracking**: `/tasks` shows what Dapan is doing and how long each step took.
 - ☀️ **Weather**: `/weather`, a morning forecast, and alerts for heavy rain, storms or heat (Open-Meteo, no key needed). Each server can also get a daily forecast: `/weather-daily set gio:07:00 thanh_pho:Đà Nẵng kenh:#general` (time is in that city's time zone; `show`, `test`, `off`; needs Manage Server).

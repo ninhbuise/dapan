@@ -49,6 +49,8 @@ pub struct TrackInfo {
     pub requested_by: UserId,
     /// Picked by autoplay rather than requested.
     pub auto: bool,
+    /// A file from the home music library (~/projects/music), played as is instead of YouTube.
+    pub file: Option<String>,
 }
 
 /// Handle for queueing songs from commands and background events.
@@ -157,7 +159,7 @@ async fn join(ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Phát nhạc từ YouTube / Spotify (link hoặc tên bài)
+/// Phát nhạc từ YouTube / Spotify (link hoặc tên bài); chủ bot không ở voice thì phát ra loa ở nhà
 #[poise::command(slash_command, guild_only)]
 async fn play(
     ctx: Context<'_>,
@@ -167,6 +169,19 @@ async fn play(
 ) -> Result<(), Error> {
     ctx.defer().await?;
     let data = ctx.data();
+    // the owner, not in voice, and Dapan isn't in a call here: play on the home speaker (library songs)
+    if let Some(guild) = ctx.guild_id()
+        && crate::library::wants_speaker(data, ctx.author().id)
+        && user_voice_channel(ctx.serenity_context(), guild, ctx.author().id).is_none()
+    {
+        let in_call = match data.songbird.get(guild) {
+            Some(call) => call.lock().await.current_channel().is_some(),
+            None => false,
+        };
+        if !in_call {
+            return crate::library::play_on_speaker(ctx, &query, false).await;
+        }
+    }
     let key = ctx.id();
     data.tracker.stage(key, "vào voice");
     let (guild, call) = call_for_author(ctx).await?;
@@ -198,8 +213,10 @@ async fn play(
             duration: t.duration,
             requested_by: ctx.author().id,
             auto: false,
+            file: None,
         };
-        p.enqueue(guild, &mut handler, info, t.source).await;
+        p.enqueue(guild, &mut handler, info, ytdl::Ytdl(t.source).into())
+            .await;
     }
     let pos = handler.queue().len() - 1;
     drop(handler);

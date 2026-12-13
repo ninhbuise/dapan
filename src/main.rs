@@ -6,6 +6,7 @@ mod config;
 mod db;
 mod dictionary;
 mod health;
+mod library;
 mod movies;
 mod music;
 mod notify;
@@ -135,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut commands = vec![ping(), help(), tasks()];
     commands.extend(music::commands());
+    commands.extend(library::commands());
     commands.extend(tts::commands());
     commands.extend(weather::commands());
     commands.extend(calendar::commands());

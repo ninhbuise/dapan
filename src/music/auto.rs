@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use poise::serenity_prelude::{self as serenity, ChannelId, CreateEmbed, CreateMessage, GuildId};
 use songbird::events::{Event, EventContext, EventHandler, TrackEvent};
-use songbird::input::YoutubeDl;
+use songbird::input::{File, Input, YoutubeDl};
 use songbird::tracks::{Track, TrackHandle};
 use songbird::{Call, Songbird};
 
@@ -103,7 +103,7 @@ impl Player {
         guild: GuildId,
         call: &mut Call,
         info: TrackInfo,
-        source: YoutubeDl<'static>,
+        source: Input,
     ) -> TrackHandle {
         if let Some(id) = info.url.as_deref().and_then(video_id) {
             self.with(guild, |g| {
@@ -115,8 +115,7 @@ impl Player {
             });
         }
         let info = Arc::new(info);
-        let track = Track::new_with_data(super::ytdl::Ytdl(source).into(), info.clone())
-            .volume(self.volume(guild));
+        let track = Track::new_with_data(source, info.clone()).volume(self.volume(guild));
         let handle = call.enqueue(track).await;
         let _ = handle.add_event(
             Event::Track(TrackEvent::End),
@@ -233,8 +232,9 @@ impl Player {
             duration: pick.duration,
             requested_by: seed.requested_by,
             auto: true,
+            file: None,
         };
-        let src = YoutubeDl::new(self.http.clone(), url.clone());
+        let src = super::ytdl::Ytdl(YoutubeDl::new(self.http.clone(), url.clone())).into();
         self.enqueue(guild, &mut h, info, src).await;
         drop(h);
 
@@ -277,11 +277,15 @@ impl EventHandler for Ended {
 }
 
 /// A fresh source for a song that was queued before (loop / move back).
-pub fn source_for(http: &reqwest::Client, info: &TrackInfo) -> YoutubeDl<'static> {
-    match &info.url {
+pub fn source_for(http: &reqwest::Client, info: &TrackInfo) -> Input {
+    if let Some(path) = &info.file {
+        return File::new(path.clone()).into();
+    }
+    let src = match &info.url {
         Some(u) => YoutubeDl::new(http.clone(), u.clone()),
         None => YoutubeDl::new_search(http.clone(), info.title.clone()),
-    }
+    };
+    super::ytdl::Ytdl(src).into()
 }
 
 /// The 11-character video id of a YouTube link.

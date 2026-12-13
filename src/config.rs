@@ -72,6 +72,9 @@ pub struct Config {
     /// ALSA mixer control turned back on when muted (`None` = leave the mixer alone).
     pub speaker_mixer: Option<String>,
     pub speaker_mixer_level: String,
+    /// The home music library (~/projects/music): its address and API key (MUSIC_URL, MUSIC_TOKEN).
+    pub music_url: String,
+    pub music_token: Option<String>,
     /// Default active hours of /routine reminders; `None` = around the clock.
     pub routine_hours: Option<crate::routines::Window>,
 
@@ -175,6 +178,8 @@ impl Config {
                 None => Some("Master".into()),
             },
             speaker_mixer_level: opt("SPEAKER_MIXER_LEVEL").unwrap_or_else(|| "100%".into()),
+            music_url: opt("MUSIC_URL").unwrap_or_else(|| "http://127.0.0.1:8310".into()),
+            music_token: opt("MUSIC_TOKEN"),
             routine_hours: crate::routines::Window::parse(
                 &opt("ROUTINE_HOURS").unwrap_or_else(|| "07:00-23:00".into()),
             )
