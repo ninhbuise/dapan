@@ -409,6 +409,7 @@ fn embed(title: &str, desc: impl Into<String>) -> CreateEmbed {
         "sp_now"
     ),
     subcommand_required,
+    default_member_permissions = "ADMINISTRATOR", // hidden from non-admins; owner_only still checks
     check = "owner_only"
 )]
 async fn speaker(_ctx: Context<'_>) -> Result<(), Error> {
@@ -570,7 +571,12 @@ async fn sp_now(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Play a song or album from the home library in voice chat (owner only)
-#[poise::command(slash_command, guild_only, check = "owner_only")]
+#[poise::command(
+    slash_command,
+    guild_only,
+    default_member_permissions = "ADMINISTRATOR", // hidden from non-admins; owner_only still checks
+    check = "owner_only"
+)]
 async fn flac(
     ctx: Context<'_>,
     #[description = "Song or album name"]
