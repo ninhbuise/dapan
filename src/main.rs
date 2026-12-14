@@ -14,6 +14,7 @@ mod push;
 mod routines;
 mod scheduler;
 mod speaker;
+mod spotify_connect;
 mod tracker;
 mod tts;
 mod weather;
@@ -137,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
     let mut commands = vec![ping(), help(), tasks()];
     commands.extend(music::commands());
     commands.extend(library::commands());
+    commands.extend(spotify_connect::commands());
     commands.extend(tts::commands());
     commands.extend(weather::commands());
     commands.extend(calendar::commands());

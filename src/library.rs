@@ -54,12 +54,12 @@ struct State {
     track: Option<Track>,
 }
 
-fn is_owner(data: &Data, user: serenity::UserId) -> bool {
+pub(crate) fn is_owner(data: &Data, user: serenity::UserId) -> bool {
     data.cfg.owner_user_id == Some(user.get())
 }
 
 /// Every command here: the bot owner only.
-async fn owner_only(ctx: Context<'_>) -> Result<bool, Error> {
+pub(crate) async fn owner_only(ctx: Context<'_>) -> Result<bool, Error> {
     if is_owner(ctx.data(), ctx.author().id) {
         return Ok(true);
     }
