@@ -289,7 +289,10 @@ async fn idle_disconnect(s: Shared) {
         let calls: Vec<_> = s.songbird.iter().collect();
         let live: HashSet<GuildId> = calls.iter().map(|(g, _)| GuildId::new(g.0.get())).collect();
         alone_since.retain(|g, _| live.contains(g));
-        s.last_activity.lock().unwrap().retain(|g, _| live.contains(g));
+        s.last_activity
+            .lock()
+            .unwrap()
+            .retain(|g, _| live.contains(g));
 
         for (gid, call) in calls {
             let guild = GuildId::new(gid.0.get());

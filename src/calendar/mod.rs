@@ -28,7 +28,9 @@ async fn remind(
     let cfg = &ctx.data().cfg;
     let user = ctx.author().id.get();
     if doc_to == Some(true) && !can_speak(cfg, user) {
-        anyhow::bail!("🔇 Chỉ chủ bot mới dùng được `doc_to` (đọc ra loa laptop). Bỏ ô đó đi là Dapan nhắc bằng tin nhắn nha");
+        anyhow::bail!(
+            "🔇 Chỉ chủ bot mới dùng được `doc_to` (đọc ra loa laptop). Bỏ ô đó đi là Dapan nhắc bằng tin nhắn nha"
+        );
     }
     let speak = doc_to.unwrap_or(true) && can_speak(cfg, user);
     let at = time_parse::parse_when(&when, Utc::now().with_timezone(&cfg.tz))?;

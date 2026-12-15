@@ -225,6 +225,12 @@ async fn event_handler(
     fw: poise::FrameworkContext<'_, Data, Error>,
     event: &serenity::FullEvent,
 ) -> Result<(), Error> {
+    if let serenity::FullEvent::InteractionCreate {
+        interaction: serenity::Interaction::Component(i),
+    } = event
+    {
+        push::on_component(fw.serenity_context, &fw.user_data.http, i).await;
+    }
     if let serenity::FullEvent::Message { new_message } = event {
         word_chain::on_message(fw.serenity_context, fw.user_data, new_message).await?;
         tts::on_message(fw.serenity_context, fw.user_data, new_message).await;

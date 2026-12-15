@@ -13,7 +13,11 @@
 //! notifications go (`NOTIFY_CHANNEL_ID` and/or a DM to `OWNER_USER_ID`). `image_url` must be
 //! on this machine (127.0.0.1/localhost): Dapan downloads it and attaches it. With `speak`
 //! (text), Dapan also reads it aloud on the server's speaker (chime + voice, see speaker.rs),
-//! whether or not the Discord post works. The cameras page
+//! whether or not the Discord post works. `"discord": false` only speaks (alarm repeats).
+//! `mention_owner` pings OWNER_USER_ID in the message, so a channel alert still buzzes the
+//! phone. `ack_url` (on this machine, like image_url) adds a "✅ I'm on it" button: a click
+//! POSTs `{"by": "<name>"}` there (the cameras page stops repeating a fire alarm) and the
+//! button is replaced by who acknowledged. The cameras page
 //! (~/apps/cctv, sync/alerts.py) uses this for its alert rules.
 
 use std::net::SocketAddr;
@@ -22,8 +26,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use poise::serenity_prelude::{
-    ChannelId, CreateAttachment, CreateEmbed, CreateEmbedFooter, CreateMessage, Http, Timestamp,
-    UserId,
+    ButtonStyle, ChannelId, ComponentInteraction, Context as SerenityContext, CreateActionRow,
+    CreateAttachment, CreateButton, CreateEmbed, CreateEmbedFooter, CreateInteractionResponse,
+    CreateInteractionResponseMessage, CreateMessage, Http, Timestamp, UserId,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -51,7 +56,22 @@ pub struct Push {
     /// Read this aloud on the server's speaker too (empty = don't).
     #[serde(default)]
     speak: Option<String>,
+    /// false = don't post on Discord (only speak).
+    #[serde(default = "yes")]
+    discord: bool,
+    #[serde(default)]
+    mention_owner: bool,
+    /// Local URL a "✅ I'm on it" button POSTs to.
+    #[serde(default)]
+    ack_url: Option<String>,
 }
+
+fn yes() -> bool {
+    true
+}
+
+/// custom_id prefix of the acknowledge button; the rest is the ack URL.
+const ACK: &str = "push_ack:";
 
 /// Discord ids don't fit in a JS number, so accept them as strings too.
 fn id_from_str_or_num<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
@@ -115,7 +135,12 @@ async fn handle(
             if let Some(text) = push.speak.take().filter(|t| !t.trim().is_empty()) {
                 speak(cfg.clone(), client.clone(), text);
             }
-            match deliver(http, &cfg, client, push).await {
+            let res = if push.discord {
+                deliver(http, &cfg, client, push).await
+            } else {
+                Ok(())
+            };
+            match res {
                 Ok(()) => (200, r#"{"ok":true}"#.to_string()),
                 Err(e) => {
                     tracing::warn!("push from {peer}: {e:#}");
@@ -213,14 +238,77 @@ fn speak(cfg: Arc<Config>, client: reqwest::Client, text: String) {
     });
 }
 
+/// Only http://127.0.0.1 / localhost: the endpoint is open to every local program.
+fn local_url(url: &str) -> Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(url).context("not a URL")?;
+    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if parsed.scheme() != "http" || !local {
+        bail!("must be http://127.0.0.1/… or http://localhost/…");
+    }
+    Ok(parsed)
+}
+
+/// A click on an alert's "✅ I'm on it" button: tell the program that sent the alert, then
+/// replace the button with who acknowledged it. Returns false for other components.
+pub async fn on_component(
+    ctx: &SerenityContext,
+    client: &reqwest::Client,
+    i: &ComponentInteraction,
+) -> bool {
+    let Some(url) = i.data.custom_id.strip_prefix(ACK) else {
+        return false;
+    };
+    let by = i
+        .user
+        .global_name
+        .clone()
+        .unwrap_or_else(|| i.user.name.clone());
+    let sent = async {
+        let resp = client
+            .post(local_url(url)?)
+            .header("X-Requested-With", "cctv")
+            .json(&serde_json::json!({ "by": by }))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            bail!(
+                "{}: {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let reply = match &sent {
+        Ok(()) => {
+            tracing::info!("push: {by} acknowledged {url}");
+            CreateInteractionResponse::UpdateMessage(
+                CreateInteractionResponseMessage::new()
+                    .content(format!("✅ Acknowledged by **{by}**"))
+                    .components(vec![]),
+            )
+        }
+        Err(e) => {
+            tracing::warn!("push: acknowledge {url} failed: {e:#}");
+            CreateInteractionResponse::Message(
+                CreateInteractionResponseMessage::new()
+                    .content(format!("⚠️ Couldn't acknowledge: {e:#}"))
+                    .ephemeral(true),
+            )
+        }
+    };
+    if let Err(e) = i.create_response(&ctx.http, reply).await {
+        tracing::warn!("push: acknowledge reply failed: {e}");
+    }
+    true
+}
+
 /// Downloads a picture from this machine (never from elsewhere: the endpoint is open to every
 /// local program, so it must not become a way to make Dapan fetch arbitrary URLs).
 async fn fetch_local_image(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    let parsed = reqwest::Url::parse(url).context("image_url is not a URL")?;
-    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if parsed.scheme() != "http" || !local {
-        bail!("image_url must be http://127.0.0.1/… or http://localhost/…");
-    }
+    let parsed = local_url(url).context("image_url")?;
     let resp = client
         .get(parsed)
         .timeout(Duration::from_secs(10))
@@ -262,8 +350,37 @@ async fn deliver(http: &Http, cfg: &Config, client: &reqwest::Client, p: Push) -
     if image.is_some() {
         embed = embed.image("attachment://snapshot.jpg");
     }
+    let ack = match p.ack_url.as_deref().filter(|u| !u.is_empty()) {
+        Some(u) => {
+            local_url(u).context("ack_url")?;
+            let id = format!("{ACK}{u}");
+            if id.len() > 100 {
+                bail!(
+                    "ack_url is too long for a Discord button (max {})",
+                    100 - ACK.len()
+                );
+            }
+            Some(CreateActionRow::Buttons(vec![
+                CreateButton::new(id)
+                    .label("I'm on it")
+                    .emoji('✅')
+                    .style(ButtonStyle::Success),
+            ]))
+        }
+        None => None,
+    };
+    let mention = match (p.mention_owner, cfg.owner_user_id) {
+        (true, Some(uid)) => Some(format!("<@{uid}>")),
+        _ => None,
+    };
     let message = || {
         let mut m = CreateMessage::new().embed(embed.clone());
+        if let Some(c) = &mention {
+            m = m.content(c.clone());
+        }
+        if let Some(row) = &ack {
+            m = m.components(vec![row.clone()]);
+        }
         if let Some(b) = &image {
             m = m.add_file(CreateAttachment::bytes(b.clone(), "snapshot.jpg"));
         }
@@ -296,6 +413,19 @@ async fn deliver(http: &Http, cfg: &Config, client: &reqwest::Client, p: Push) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_fields_default() {
+        let p: Push = serde_json::from_str(r#"{"title":"t"}"#).unwrap();
+        assert!(p.discord && !p.mention_owner && p.ack_url.is_none());
+        let p: Push = serde_json::from_str(
+            r#"{"title":"t","discord":false,"ack_url":"http://127.0.0.1:1/a"}"#,
+        )
+        .unwrap();
+        assert!(!p.discord);
+        assert!(local_url(p.ack_url.as_deref().unwrap()).is_ok());
+        assert!(local_url("https://evil.example/a").is_err());
+    }
 
     #[test]
     fn channel_id_as_string_or_number() {

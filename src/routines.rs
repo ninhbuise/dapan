@@ -297,7 +297,11 @@ async fn delete_last(http: &Http, channel: i64, msg: Option<i64>) {
 }
 
 /// The last messages of the caller's routines picked by `id` (None = all), for deleting.
-async fn last_messages(db: &SqlitePool, user: i64, id: Option<i64>) -> Result<Vec<(i64, Option<i64>)>> {
+async fn last_messages(
+    db: &SqlitePool,
+    user: i64,
+    id: Option<i64>,
+) -> Result<Vec<(i64, Option<i64>)>> {
     Ok(sqlx::query_as(
         "SELECT channel_id, last_msg_id FROM routines
          WHERE user_id = ? AND (? IS NULL OR id = ?) AND last_msg_id IS NOT NULL",
@@ -346,7 +350,9 @@ async fn add(
     let cfg = &data.cfg;
     let user = ctx.author().id.get();
     if doc_to == Some(true) && !can_speak(cfg, user) {
-        bail!("🔇 Chỉ chủ bot mới dùng được `doc_to` (đọc ra loa laptop). Bỏ ô đó đi là Dapan nhắc bằng tin nhắn nha");
+        bail!(
+            "🔇 Chỉ chủ bot mới dùng được `doc_to` (đọc ra loa laptop). Bỏ ô đó đi là Dapan nhắc bằng tin nhắn nha"
+        );
     }
 
     let (text, from_text) = parse_phrase(&noi_dung);
@@ -485,12 +491,12 @@ async fn pause(
         "UPDATE routines SET paused = 1, last_msg_id = NULL
          WHERE user_id = ? AND (? IS NULL OR id = ?)",
     )
-            .bind(user)
-            .bind(id)
-            .bind(id)
-            .execute(&ctx.data().db)
-            .await?
-            .rows_affected();
+    .bind(user)
+    .bind(id)
+    .bind(id)
+    .execute(&ctx.data().db)
+    .await?
+    .rows_affected();
     whisper(
         ctx,
         match (n, id) {
