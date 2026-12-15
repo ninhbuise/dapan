@@ -25,7 +25,7 @@ pub async fn announce(
     text: &str,
     gender: Option<Gender>,
 ) -> Result<String> {
-    announce_pitched(cfg, http, text, gender, 0.0).await
+    announce_pitched(cfg, http, text, gender, None, 0.0).await
 }
 
 /// Like [`announce`], with the voice shifted `semitones` higher (negative = lower), on top of
@@ -35,6 +35,7 @@ pub async fn announce_pitched(
     http: &reqwest::Client,
     text: &str,
     gender: Option<Gender>,
+    named: Option<&str>,
     semitones: f32,
 ) -> Result<String> {
     let semitones = semitones.clamp(-6.0, 6.0);
@@ -42,8 +43,11 @@ pub async fn announce_pitched(
     if chunks.is_empty() {
         return Ok(String::new());
     }
-    // One voice for the whole announcement.
-    let voice = pick_voice(cfg, http, gender).await;
+    // One voice for the whole announcement: the one asked for by name, else a random pick.
+    let voice = match named.filter(|v| !v.trim().is_empty()) {
+        Some(v) => Some(v.trim().to_string()),
+        None => pick_voice(cfg, http, gender).await,
+    };
     let voice = voice.as_deref();
     // Synthesise the first chunk before taking the turn, so the chime is followed by speech
     // right away instead of a pause.

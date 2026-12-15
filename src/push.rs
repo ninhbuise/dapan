@@ -15,7 +15,8 @@
 //! (text), Dapan also reads it aloud on the server's speaker (chime + voice, see speaker.rs),
 //! whether or not the Discord post works. `"discord": false` only speaks (alarm repeats).
 //! `mention_owner` pings OWNER_USER_ID in the message, so a channel alert still buzzes the
-//! phone. `voice` ("female" / "male") and `pitch` (semitones, -6..6) pick how `speak` sounds.
+//! phone. `voice` ("female" / "male" / a voice name of the local TTS server) and `pitch`
+//! (semitones, -6..6) pick how `speak` sounds.
 //! `ack_url` (on this machine, like image_url) adds a "✅ I'm on it" button: a click
 //! POSTs `{"by": "<name>"}` there (the cameras page stops repeating a fire alarm) and the
 //! button is replaced by who acknowledged. The cameras page
@@ -58,7 +59,7 @@ pub struct Push {
     /// Read this aloud on the server's speaker too (empty = don't).
     #[serde(default)]
     speak: Option<String>,
-    /// "female" or "male" voice for `speak` (empty = any).
+    /// "female", "male" or a voice's name for `speak` (empty = any).
     #[serde(default)]
     voice: Option<String>,
     /// Semitones higher (negative = lower) for `speak`.
@@ -141,17 +142,14 @@ async fn handle(
     let (code, body) = match read_request(&mut stream).await {
         Ok(mut push) => {
             if let Some(text) = push.speak.take().filter(|t| !t.trim().is_empty()) {
-                let gender = match push
-                    .voice
-                    .as_deref()
-                    .map(str::to_ascii_lowercase)
-                    .as_deref()
-                {
-                    Some("female") => Some(Gender::Female),
-                    Some("male") => Some(Gender::Male),
-                    _ => None,
+                let v = push.voice.clone().unwrap_or_default();
+                let (gender, named) = match v.trim().to_ascii_lowercase().as_str() {
+                    "female" => (Some(Gender::Female), None),
+                    "male" => (Some(Gender::Male), None),
+                    "" | "any" => (None, None),
+                    _ => (None, Some(v.trim().to_string())),
                 };
-                speak(cfg.clone(), client.clone(), text, gender, push.pitch);
+                speak(cfg.clone(), client.clone(), text, gender, named, push.pitch);
             }
             let res = if push.discord {
                 deliver(http, &cfg, client, push).await
@@ -251,11 +249,21 @@ fn speak(
     client: reqwest::Client,
     text: String,
     gender: Option<Gender>,
+    named: Option<String>,
     pitch: f32,
 ) {
     let text: String = text.chars().take(300).collect();
     tokio::spawn(async move {
-        match crate::speaker::announce_pitched(&cfg, &client, &text, gender, pitch).await {
+        match crate::speaker::announce_pitched(
+            &cfg,
+            &client,
+            &text,
+            gender,
+            named.as_deref(),
+            pitch,
+        )
+        .await
+        {
             Ok(_) => tracing::info!("push: spoke on the speaker: {text}"),
             Err(e) => tracing::warn!("push: speaker failed: {e:#}"),
         }
