@@ -11,7 +11,9 @@
 //!
 //! Only `title` is required. Without `channel_id` the alert goes where Dapan's other
 //! notifications go (`NOTIFY_CHANNEL_ID` and/or a DM to `OWNER_USER_ID`). `image_url` must be
-//! on this machine (127.0.0.1/localhost): Dapan downloads it and attaches it. The cameras page
+//! on this machine (127.0.0.1/localhost): Dapan downloads it and attaches it. With `speak`
+//! (text), Dapan also reads it aloud on the server's speaker (chime + voice, see speaker.rs),
+//! whether or not the Discord post works. The cameras page
 //! (~/apps/cctv, sync/alerts.py) uses this for its alert rules.
 
 use std::net::SocketAddr;
@@ -46,6 +48,9 @@ pub struct Push {
     image_url: Option<String>,
     #[serde(default)]
     url: Option<String>,
+    /// Read this aloud on the server's speaker too (empty = don't).
+    #[serde(default)]
+    speak: Option<String>,
 }
 
 /// Discord ids don't fit in a JS number, so accept them as strings too.
@@ -88,7 +93,7 @@ pub async fn run(http: Arc<Http>, cfg: Arc<Config>, client: reqwest::Client) {
         tokio::spawn(async move {
             let res = tokio::time::timeout(
                 Duration::from_secs(30),
-                handle(stream, peer, &http, &cfg, &client),
+                handle(stream, peer, &http, cfg, &client),
             )
             .await;
             if res.is_err() {
@@ -102,20 +107,25 @@ async fn handle(
     mut stream: TcpStream,
     peer: SocketAddr,
     http: &Http,
-    cfg: &Config,
+    cfg: Arc<Config>,
     client: &reqwest::Client,
 ) {
     let (code, body) = match read_request(&mut stream).await {
-        Ok(push) => match deliver(http, cfg, client, push).await {
-            Ok(()) => (200, r#"{"ok":true}"#.to_string()),
-            Err(e) => {
-                tracing::warn!("push from {peer}: {e:#}");
-                (
-                    502,
-                    serde_json::json!({ "error": format!("{e:#}") }).to_string(),
-                )
+        Ok(mut push) => {
+            if let Some(text) = push.speak.take().filter(|t| !t.trim().is_empty()) {
+                speak(cfg.clone(), client.clone(), text);
             }
-        },
+            match deliver(http, &cfg, client, push).await {
+                Ok(()) => (200, r#"{"ok":true}"#.to_string()),
+                Err(e) => {
+                    tracing::warn!("push from {peer}: {e:#}");
+                    (
+                        502,
+                        serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+                    )
+                }
+            }
+        }
         Err((code, e)) => (code, serde_json::json!({ "error": e }).to_string()),
     };
     let reason = match code {
@@ -189,6 +199,18 @@ async fn read_request(stream: &mut TcpStream) -> Result<Push, (u16, String)> {
         return Err((400, "title is required".into()));
     }
     Ok(push)
+}
+
+/// Reads an alert aloud on the server's speaker in the background, so the HTTP answer (and the
+/// Discord post) doesn't wait for the voice. Announcements queue up, never talk over each other.
+fn speak(cfg: Arc<Config>, client: reqwest::Client, text: String) {
+    let text: String = text.chars().take(300).collect();
+    tokio::spawn(async move {
+        match crate::speaker::announce(&cfg, &client, &text, None).await {
+            Ok(_) => tracing::info!("push: spoke on the speaker: {text}"),
+            Err(e) => tracing::warn!("push: speaker failed: {e:#}"),
+        }
+    });
 }
 
 /// Downloads a picture from this machine (never from elsewhere: the endpoint is open to every
