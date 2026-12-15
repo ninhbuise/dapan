@@ -15,7 +15,8 @@
 //! (text), Dapan also reads it aloud on the server's speaker (chime + voice, see speaker.rs),
 //! whether or not the Discord post works. `"discord": false` only speaks (alarm repeats).
 //! `mention_owner` pings OWNER_USER_ID in the message, so a channel alert still buzzes the
-//! phone. `ack_url` (on this machine, like image_url) adds a "✅ I'm on it" button: a click
+//! phone. `voice` ("female" / "male") and `pitch` (semitones, -6..6) pick how `speak` sounds.
+//! `ack_url` (on this machine, like image_url) adds a "✅ I'm on it" button: a click
 //! POSTs `{"by": "<name>"}` there (the cameras page stops repeating a fire alarm) and the
 //! button is replaced by who acknowledged. The cameras page
 //! (~/apps/cctv, sync/alerts.py) uses this for its alert rules.
@@ -35,6 +36,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::config::Config;
+use crate::tts::local::Gender;
 
 /// Red, so camera alerts stand out from the bot's pink embeds.
 const ALERT_RED: u32 = 0xFF4D5E;
@@ -56,6 +58,12 @@ pub struct Push {
     /// Read this aloud on the server's speaker too (empty = don't).
     #[serde(default)]
     speak: Option<String>,
+    /// "female" or "male" voice for `speak` (empty = any).
+    #[serde(default)]
+    voice: Option<String>,
+    /// Semitones higher (negative = lower) for `speak`.
+    #[serde(default)]
+    pitch: f32,
     /// false = don't post on Discord (only speak).
     #[serde(default = "yes")]
     discord: bool,
@@ -133,7 +141,17 @@ async fn handle(
     let (code, body) = match read_request(&mut stream).await {
         Ok(mut push) => {
             if let Some(text) = push.speak.take().filter(|t| !t.trim().is_empty()) {
-                speak(cfg.clone(), client.clone(), text);
+                let gender = match push
+                    .voice
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("female") => Some(Gender::Female),
+                    Some("male") => Some(Gender::Male),
+                    _ => None,
+                };
+                speak(cfg.clone(), client.clone(), text, gender, push.pitch);
             }
             let res = if push.discord {
                 deliver(http, &cfg, client, push).await
@@ -228,10 +246,16 @@ async fn read_request(stream: &mut TcpStream) -> Result<Push, (u16, String)> {
 
 /// Reads an alert aloud on the server's speaker in the background, so the HTTP answer (and the
 /// Discord post) doesn't wait for the voice. Announcements queue up, never talk over each other.
-fn speak(cfg: Arc<Config>, client: reqwest::Client, text: String) {
+fn speak(
+    cfg: Arc<Config>,
+    client: reqwest::Client,
+    text: String,
+    gender: Option<Gender>,
+    pitch: f32,
+) {
     let text: String = text.chars().take(300).collect();
     tokio::spawn(async move {
-        match crate::speaker::announce(&cfg, &client, &text, None).await {
+        match crate::speaker::announce_pitched(&cfg, &client, &text, gender, pitch).await {
             Ok(_) => tracing::info!("push: spoke on the speaker: {text}"),
             Err(e) => tracing::warn!("push: speaker failed: {e:#}"),
         }

@@ -25,6 +25,19 @@ pub async fn announce(
     text: &str,
     gender: Option<Gender>,
 ) -> Result<String> {
+    announce_pitched(cfg, http, text, gender, 0.0).await
+}
+
+/// Like [`announce`], with the voice shifted `semitones` higher (negative = lower), on top of
+/// TTS_PITCH. Camera alarms use a high female voice so they stand out from reminders.
+pub async fn announce_pitched(
+    cfg: &Config,
+    http: &reqwest::Client,
+    text: &str,
+    gender: Option<Gender>,
+    semitones: f32,
+) -> Result<String> {
+    let semitones = semitones.clamp(-6.0, 6.0);
     let chunks = split::split(text);
     if chunks.is_empty() {
         return Ok(String::new());
@@ -40,10 +53,10 @@ pub async fn announce(
     if let Err(e) = chime(cfg).await {
         tracing::warn!("speaker chime failed: {e:#}");
     }
-    play(cfg, first).await?;
+    play(cfg, first, semitones).await?;
     for chunk in &chunks[1..] {
         let (audio, _) = synthesize_with(cfg, http, chunk, voice).await?;
-        play(cfg, audio).await?;
+        play(cfg, audio, semitones).await?;
     }
     Ok(voice.unwrap_or("mặc định").to_string())
 }
@@ -146,18 +159,20 @@ async fn chime(cfg: &Config) -> Result<()> {
 }
 
 /// Plays audio bytes (any format FFmpeg reads) and waits until playback ends.
-async fn play(cfg: &Config, audio: Vec<u8>) -> Result<()> {
-    run_ffmpeg(
-        &[
-            "-i",
-            "pipe:0",
-            "-af",
-            &format!("volume={:.2}", cfg.speaker_volume),
-        ],
-        cfg,
-        Some(audio),
-    )
-    .await
+/// `semitones` != 0 shifts the pitch and keeps the speed (asetrate raises both, atempo undoes
+/// the speed change).
+async fn play(cfg: &Config, audio: Vec<u8>, semitones: f32) -> Result<()> {
+    let mut filter = String::new();
+    if semitones.abs() > 0.01 {
+        let f = 2f32.powf(semitones / 12.0);
+        filter = format!(
+            "aresample=48000,asetrate={},aresample=48000,atempo={:.4},",
+            (48_000.0 * f).round() as u32,
+            1.0 / f
+        );
+    }
+    filter.push_str(&format!("volume={:.2}", cfg.speaker_volume));
+    run_ffmpeg(&["-i", "pipe:0", "-af", &filter], cfg, Some(audio)).await
 }
 
 async fn run_ffmpeg(input_args: &[&str], cfg: &Config, stdin: Option<Vec<u8>>) -> Result<()> {
