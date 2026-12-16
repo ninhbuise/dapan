@@ -169,14 +169,14 @@ async fn chime(cfg: &Config) -> Result<()> {
     .await
 }
 
-/// Bip bip bip: three short 3.6 kHz beeps at full scale, then a short pause before the speech.
+/// Bip bip bip: three short 2 kHz beeps at full scale, then a short pause before the speech.
 async fn beep(cfg: &Config) -> Result<()> {
     run_ffmpeg(
         &[
             "-f",
             "lavfi",
             "-i",
-            "aevalsrc=sin(2*PI*3600*t)*lt(mod(t\\,0.22)\\,0.13)*lt(t\\,0.62):s=48000:d=0.8",
+            "aevalsrc=sin(2*PI*2000*t)*lt(mod(t\\,0.22)\\,0.13)*lt(t\\,0.62):s=48000:d=0.8",
             "-af",
             &format!("volume={:.2}", cfg.speaker_volume.min(1.0)),
         ],
