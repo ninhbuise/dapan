@@ -261,6 +261,7 @@ fn speak(
             gender,
             named.as_deref(),
             pitch,
+            true,
         )
         .await
         {

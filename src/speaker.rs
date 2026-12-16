@@ -25,11 +25,12 @@ pub async fn announce(
     text: &str,
     gender: Option<Gender>,
 ) -> Result<String> {
-    announce_pitched(cfg, http, text, gender, None, 0.0).await
+    announce_pitched(cfg, http, text, gender, None, 0.0, false).await
 }
 
 /// Like [`announce`], with the voice shifted `semitones` higher (negative = lower), on top of
 /// TTS_PITCH. Camera alarms use a high female voice so they stand out from reminders.
+/// `beeps`: three sharp high beeps instead of the soft chime (camera alerts).
 pub async fn announce_pitched(
     cfg: &Config,
     http: &reqwest::Client,
@@ -37,6 +38,7 @@ pub async fn announce_pitched(
     gender: Option<Gender>,
     named: Option<&str>,
     semitones: f32,
+    beeps: bool,
 ) -> Result<String> {
     let semitones = semitones.clamp(-6.0, 6.0);
     let chunks = split::split(text);
@@ -54,7 +56,12 @@ pub async fn announce_pitched(
     let (first, _) = synthesize_with(cfg, http, &chunks[0], voice).await?;
     let _turn = TURN.lock().await;
     ensure_mixer(cfg).await;
-    if let Err(e) = chime(cfg).await {
+    let intro = if beeps {
+        beep(cfg).await
+    } else {
+        chime(cfg).await
+    };
+    if let Err(e) = intro {
         tracing::warn!("speaker chime failed: {e:#}");
     }
     play(cfg, first, semitones).await?;
@@ -155,6 +162,23 @@ async fn chime(cfg: &Config) -> Result<()> {
                 "[0][1]concat=n=2:v=0:a=1,afade=t=out:st=0.3:d=0.14,volume={:.2}",
                 0.35 * cfg.speaker_volume
             ),
+        ],
+        cfg,
+        None,
+    )
+    .await
+}
+
+/// Bip bip bip: three short 2.8 kHz beeps, then a short pause before the speech.
+async fn beep(cfg: &Config) -> Result<()> {
+    run_ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=sin(2*PI*2800*t)*lt(mod(t\\,0.22)\\,0.13)*lt(t\\,0.62):s=48000:d=0.8",
+            "-af",
+            &format!("volume={:.2}", 0.5 * cfg.speaker_volume),
         ],
         cfg,
         None,
