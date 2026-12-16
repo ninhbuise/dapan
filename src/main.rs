@@ -138,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
     let mut commands = vec![ping(), help(), tasks()];
     commands.extend(music::commands());
     commands.extend(library::commands());
+    commands.extend(push::commands());
     commands.extend(spotify_connect::commands());
     commands.extend(tts::commands());
     commands.extend(weather::commands());

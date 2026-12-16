@@ -19,7 +19,11 @@
 //! (semitones, -6..6) pick how `speak` sounds.
 //! `ack_url` (on this machine, like image_url) adds a "✅ I'm on it" button: a click
 //! POSTs `{"by": "<name>"}` there (the cameras page stops repeating a fire alarm) and the
-//! button is replaced by who acknowledged. The cameras page
+//! button is replaced by who acknowledged.
+//! The answer is `{"ok":true,"messages":[{"channel_id":"…","message_id":"…"}]}`: the posts made.
+//! `edit` (a list of those) changes the text above those posts to the title (and message)
+//! instead of posting again (`remove_buttons` also drops the ✅ button): alarm repeats update the first alert rather than piling up.
+//! The cameras page
 //! (~/apps/cctv, sync/alerts.py) uses this for its alert rules.
 
 use std::net::SocketAddr;
@@ -30,7 +34,8 @@ use anyhow::{Context as _, Result, bail};
 use poise::serenity_prelude::{
     ButtonStyle, ChannelId, ComponentInteraction, Context as SerenityContext, CreateActionRow,
     CreateAttachment, CreateButton, CreateEmbed, CreateEmbedFooter, CreateInteractionResponse,
-    CreateInteractionResponseMessage, CreateMessage, Http, Timestamp, UserId,
+    CreateInteractionResponseMessage, CreateMessage, EditMessage, GetMessages, Http, Message,
+    MessageId, Timestamp, UserId,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -73,6 +78,42 @@ pub struct Push {
     /// Local URL a "✅ I'm on it" button POSTs to.
     #[serde(default)]
     ack_url: Option<String>,
+    /// Earlier posts to update instead of posting a new one.
+    #[serde(default)]
+    edit: Vec<MsgRef>,
+    /// With `edit`: also take the "I'm on it" button away (the alarm was acknowledged).
+    #[serde(default)]
+    remove_buttons: bool,
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, Clone, Copy, PartialEq)]
+pub struct MsgRef {
+    #[serde(with = "id_str")]
+    channel_id: u64,
+    #[serde(with = "id_str")]
+    message_id: u64,
+}
+
+/// Ids as strings in JSON (they don't fit in a JS number); numbers are accepted too.
+mod id_str {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&v.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Id {
+            Num(u64),
+            Str(String),
+        }
+        match Id::deserialize(d)? {
+            Id::Num(n) => Ok(n),
+            Id::Str(s) => s.trim().parse().map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -151,13 +192,18 @@ async fn handle(
                 };
                 speak(cfg.clone(), client.clone(), text, gender, named, push.pitch);
             }
-            let res = if push.discord {
-                deliver(http, &cfg, client, push).await
+            let res = if !push.discord {
+                Ok(vec![])
+            } else if !push.edit.is_empty() {
+                edit(http, &cfg, &push).await
             } else {
-                Ok(())
+                deliver(http, &cfg, client, push).await
             };
             match res {
-                Ok(()) => (200, r#"{"ok":true}"#.to_string()),
+                Ok(sent) => (
+                    200,
+                    serde_json::json!({ "ok": true, "messages": sent }).to_string(),
+                ),
                 Err(e) => {
                     tracing::warn!("push from {peer}: {e:#}");
                     (
@@ -338,6 +384,57 @@ pub async fn on_component(
     true
 }
 
+pub fn commands() -> Vec<poise::Command<crate::Data, crate::Error>> {
+    vec![cleanup()]
+}
+
+/// Delete Dapan's own recent messages here (alerts, reminders…)
+#[poise::command(
+    slash_command,
+    rename = "cleanup",
+    default_member_permissions = "ADMINISTRATOR", // hidden from non-admins; owner_only still checks
+    check = "crate::library::owner_only"
+)]
+async fn cleanup(
+    ctx: crate::Context<'_>,
+    #[description = "How many of the latest messages to look through (default 100)"]
+    #[min = 1]
+    #[max = 1000]
+    count: Option<u32>,
+) -> Result<(), crate::Error> {
+    ctx.defer_ephemeral().await?;
+    let http = ctx.http();
+    let me = http.get_current_user().await?.id;
+    let mut left = count.unwrap_or(100).clamp(1, 1000);
+    let (mut before, mut deleted, mut failed) = (None, 0, 0);
+    while left > 0 {
+        let mut page = GetMessages::new().limit(left.min(100) as u8);
+        if let Some(id) = before {
+            page = page.before(id);
+        }
+        let msgs = ctx.channel_id().messages(http, page).await?;
+        let Some(last) = msgs.last() else { break };
+        before = Some(last.id);
+        left = left.saturating_sub(msgs.len() as u32);
+        for m in msgs.iter().filter(|m| m.author.id == me) {
+            match m.delete(http).await {
+                Ok(()) => deleted += 1,
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!("cleanup: cannot delete {}: {e}", m.id);
+                }
+            }
+        }
+    }
+    let mut text = format!("🧹 Deleted {deleted} of my messages");
+    if failed > 0 {
+        text.push_str(&format!(" ({failed} couldn't be deleted)"));
+    }
+    ctx.send(poise::CreateReply::default().content(text).ephemeral(true))
+        .await?;
+    Ok(())
+}
+
 /// Downloads a picture from this machine (never from elsewhere: the endpoint is open to every
 /// local program, so it must not become a way to make Dapan fetch arbitrary URLs).
 async fn fetch_local_image(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
@@ -355,7 +452,43 @@ async fn fetch_local_image(client: &reqwest::Client, url: &str) -> Result<Vec<u8
     Ok(bytes.to_vec())
 }
 
-async fn deliver(http: &Http, cfg: &Config, client: &reqwest::Client, p: Push) -> Result<()> {
+/// Changes the text above earlier alert posts (the embed, picture and button stay).
+async fn edit(http: &Http, cfg: &Config, p: &Push) -> Result<Vec<MsgRef>> {
+    let mut text = String::new();
+    if let (true, Some(uid)) = (p.mention_owner, cfg.owner_user_id) {
+        text.push_str(&format!("<@{uid}> "));
+    }
+    text.push_str(p.title.trim());
+    if !p.message.trim().is_empty() {
+        text.push('\n');
+        text.push_str(p.message.trim());
+    }
+    let text: String = text.chars().take(2000).collect();
+    let mut done = vec![];
+    for r in &p.edit {
+        ChannelId::new(r.channel_id)
+            .edit_message(
+                http,
+                MessageId::new(r.message_id),
+                if p.remove_buttons {
+                    EditMessage::new().content(text.clone()).components(vec![])
+                } else {
+                    EditMessage::new().content(text.clone())
+                },
+            )
+            .await
+            .with_context(|| format!("cannot edit message {}", r.message_id))?;
+        done.push(*r);
+    }
+    Ok(done)
+}
+
+async fn deliver(
+    http: &Http,
+    cfg: &Config,
+    client: &reqwest::Client,
+    p: Push,
+) -> Result<Vec<MsgRef>> {
     let image = match p.image_url.as_deref() {
         Some(u) if !u.is_empty() => match fetch_local_image(client, u).await {
             Ok(b) => Some(b),
@@ -420,27 +553,31 @@ async fn deliver(http: &Http, cfg: &Config, client: &reqwest::Client, p: Push) -
         m
     };
 
-    let mut targets = 0;
+    let sent = |m: Message| MsgRef {
+        channel_id: m.channel_id.get(),
+        message_id: m.id.get(),
+    };
     if let Some(ch) = p.channel_id {
-        ChannelId::new(ch)
+        let m = ChannelId::new(ch)
             .send_message(http, message())
             .await
             .with_context(|| format!("cannot post in channel {ch} (is Dapan in it?)"))?;
-        return Ok(());
+        return Ok(vec![sent(m)]);
     }
+    let mut posts = vec![];
     if let Some(ch) = cfg.notify_channel_id {
-        ChannelId::new(ch).send_message(http, message()).await?;
-        targets += 1;
+        posts.push(sent(
+            ChannelId::new(ch).send_message(http, message()).await?,
+        ));
     }
     if let Some(uid) = cfg.owner_user_id {
         let dm = UserId::new(uid).create_dm_channel(http).await?;
-        dm.send_message(http, message()).await?;
-        targets += 1;
+        posts.push(sent(dm.send_message(http, message()).await?));
     }
-    if targets == 0 {
+    if posts.is_empty() {
         bail!("no channel_id given and neither NOTIFY_CHANNEL_ID nor OWNER_USER_ID is set");
     }
-    Ok(())
+    Ok(posts)
 }
 
 #[cfg(test)]
@@ -458,6 +595,21 @@ mod tests {
         assert!(!p.discord);
         assert!(local_url(p.ack_url.as_deref().unwrap()).is_ok());
         assert!(local_url("https://evil.example/a").is_err());
+    }
+
+    #[test]
+    fn edit_refs() {
+        let p: Push = serde_json::from_str(
+            r#"{"title":"t","edit":[{"channel_id":"12345678901234567890","message_id":7}]}"#,
+        )
+        .unwrap();
+        assert_eq!(p.edit[0].channel_id, 12345678901234567890);
+        assert_eq!(p.edit[0].message_id, 7);
+        let json = serde_json::to_string(&p.edit[0]).unwrap();
+        assert_eq!(
+            json,
+            r#"{"channel_id":"12345678901234567890","message_id":"7"}"#
+        );
     }
 
     #[test]
