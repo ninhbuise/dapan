@@ -26,6 +26,9 @@ const TEMP_MARGIN: f32 = 10.0;
 pub const CPU_TEMP_LIMIT: f32 = 90.0;
 pub const GPU_TEMP_LIMIT: f32 = 85.0;
 const BATTERY_LOW: f32 = 20.0;
+/// Disks that are meant to stay full (Frigate fills /srv/cctv and deletes the oldest
+/// recordings itself): still shown in /health, but never alerted on.
+const QUIET_DISKS: &[&str] = &["/srv/cctv"];
 /// Uptime below this when the bot starts means the machine itself just booted.
 const FRESH_BOOT: Duration = Duration::from_secs(15 * 60);
 
@@ -102,7 +105,11 @@ pub fn problems(s: &Snapshot, threshold: f32, active: &HashSet<String>) -> Vec<P
             format!("💤 Swap **{p:.0}%** ({})", super::fmt_usage(m)),
         );
     }
-    for d in &s.disks {
+    for d in s
+        .disks
+        .iter()
+        .filter(|d| !QUIET_DISKS.contains(&d.mount.as_str()))
+    {
         let p = d.usage.pct();
         check(
             format!("disk:{}", d.mount),
@@ -421,6 +428,14 @@ mod tests {
         assert_eq!(keys(&p), ["ram"]);
         let p = problems(&snap(94, 99), 95.0, &HashSet::new());
         assert_eq!(keys(&p), ["disk:/"]);
+    }
+
+    #[test]
+    fn cctv_disk_never_alerts() {
+        let mut s = snap(0, 0);
+        s.disks[0].mount = "/srv/cctv".into();
+        s.disks[0].usage.used = 99;
+        assert!(problems(&s, 95.0, &HashSet::new()).is_empty());
     }
 
     #[test]
